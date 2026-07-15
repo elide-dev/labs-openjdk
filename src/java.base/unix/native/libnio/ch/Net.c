@@ -81,6 +81,7 @@
 static void initGroupSourceReq(JNIEnv* env, jbyteArray group, jint index,
                                jbyteArray source, struct group_source_req *req)
 {
+#if !defined(__COSMOPOLITAN__)
     struct sockaddr_in6* sin6;
 
     req->gsr_interface = (uint32_t)index;
@@ -92,6 +93,7 @@ static void initGroupSourceReq(JNIEnv* env, jbyteArray group, jint index,
     sin6 = (struct sockaddr_in6 *)&(req->gsr_source);
     sin6->sin6_family = AF_INET6;
     COPY_INET6_ADDRESS(env, source, (jbyte *)&(sin6->sin6_addr));
+#endif
 }
 
 #ifdef _AIX
@@ -641,6 +643,10 @@ JNIEXPORT jint JNICALL
 Java_sun_nio_ch_Net_joinOrDrop4(JNIEnv *env, jobject this, jboolean join, jobject fdo,
                                 jint group, jint interf, jint source)
 {
+#if defined(__COSMOPOLITAN__)
+    errno = ENOSYS;
+    int n = -1;
+#else
     struct ip_mreq mreq;
     struct ip_mreq_source mreq_source;
     int opt, n, optlen;
@@ -686,6 +692,7 @@ Java_sun_nio_ch_Net_joinOrDrop4(JNIEnv *env, jobject this, jboolean join, jobjec
         }
     }
 #endif
+#endif // __COSMOPOLITAN__
 
     if (n < 0) {
         if (join && (errno == ENOPROTOOPT || errno == EOPNOTSUPP))
@@ -702,6 +709,10 @@ Java_sun_nio_ch_Net_blockOrUnblock4(JNIEnv *env, jobject this, jboolean block, j
 #ifdef __APPLE__
     /* no IPv4 exclude-mode filtering for now */
     return IOS_UNAVAILABLE;
+#else
+#if defined(__COSMOPOLITAN__)
+    errno = ENOSYS;
+    int n = -1;
 #else
     struct ip_mreq_source mreq_source;
     int n;
@@ -720,6 +731,7 @@ Java_sun_nio_ch_Net_blockOrUnblock4(JNIEnv *env, jobject this, jboolean block, j
 
     n = setsockopt(fdval(env,fdo), IPPROTO_IP, opt,
                    (void*)&mreq_source, sizeof(mreq_source));
+#endif // __COSMOPOLITAN__
     if (n < 0) {
         if (block && (errno == ENOPROTOOPT || errno == EOPNOTSUPP))
             return IOS_UNAVAILABLE;
@@ -733,6 +745,10 @@ JNIEXPORT jint JNICALL
 Java_sun_nio_ch_Net_joinOrDrop6(JNIEnv *env, jobject this, jboolean join, jobject fdo,
                                 jbyteArray group, jint index, jbyteArray source)
 {
+#if defined(__COSMOPOLITAN__)
+    errno = ENOSYS;
+    int n = -1;
+#else
     struct ipv6_mreq mreq6;
     struct group_source_req req;
     int opt, n, optlen;
@@ -763,7 +779,7 @@ Java_sun_nio_ch_Net_joinOrDrop6(JNIEnv *env, jobject this, jboolean join, jobjec
         n = setsockopt(fdval(env,fdo), IPPROTO_IPV6, opt, optval, optlen);
     }
 #endif
-
+#endif
     if (n < 0) {
         if (join && (errno == ENOPROTOOPT || errno == EOPNOTSUPP))
             return IOS_UNAVAILABLE;
@@ -780,6 +796,10 @@ Java_sun_nio_ch_Net_blockOrUnblock6(JNIEnv *env, jobject this, jboolean block, j
     /* no IPv6 exclude-mode filtering for now */
     return IOS_UNAVAILABLE;
 #else
+#if defined(__COSMOPOLITAN__)
+    errno = ENOSYS;
+    int n = -1;
+#else
     struct group_source_req req;
     int n;
     int opt = (block) ? MCAST_BLOCK_SOURCE : MCAST_UNBLOCK_SOURCE;
@@ -788,6 +808,7 @@ Java_sun_nio_ch_Net_blockOrUnblock6(JNIEnv *env, jobject this, jboolean block, j
 
     n = setsockopt(fdval(env,fdo), IPPROTO_IPV6, opt,
         (void*)&req, sizeof(req));
+#endif
     if (n < 0) {
         if (block && (errno == ENOPROTOOPT || errno == EOPNOTSUPP))
             return IOS_UNAVAILABLE;

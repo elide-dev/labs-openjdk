@@ -48,6 +48,9 @@
 #if defined(__linux__) || defined(_ALLBSD_SOURCE)
 static const char *ZONEINFO_DIR = "/usr/share/zoneinfo";
 static const char *DEFAULT_ZONEINFO_FILE = "/etc/localtime";
+#elif defined(__COSMOPOLITAN__)
+static const char *ZONEINFO_DIR = "/zip/usr/share/zoneinfo";
+static const char *DEFAULT_ZONEINFO_FILE = "/zip/usr/share/zoneinfo/America/Los_Angeles";
 #else
 static const char *SYS_INIT_FILE = "/etc/default/init";
 static const char *ZONEINFO_DIR = "/usr/share/lib/zoneinfo";
@@ -56,7 +59,7 @@ static const char *DEFAULT_ZONEINFO_FILE = "/usr/share/lib/zoneinfo/localtime";
 
 static const char popularZones[][4] = {"UTC", "GMT"};
 
-#if defined(__linux__) || defined(MACOSX)
+#if defined(__linux__) || defined(MACOSX) || defined(__COSMOPOLITAN__)
 static char *isFileIdentical(char* buf, size_t size, char *pathname);
 
 /*

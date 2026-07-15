@@ -213,7 +213,7 @@ RequiresSetenv(const char *jvmpath) {
     char *llp;
     char *p; /* a utility pointer */
 
-#ifdef MUSL_LIBC
+#if defined(MUSL_LIBC) || defined(__COSMOPOLITAN__)
     /*
      * The musl library loader requires LD_LIBRARY_PATH to be set in order
      * to correctly resolve the dependency libjava.so has on libjvm.so.

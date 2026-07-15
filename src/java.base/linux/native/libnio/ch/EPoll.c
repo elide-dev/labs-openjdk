@@ -26,7 +26,21 @@
  #include <dlfcn.h>
  #include <unistd.h>
  #include <sys/types.h>
+#if !defined(__COSMOPOLITAN__)
  #include <sys/epoll.h>
+#else
+typedef union epoll_data {
+	void *ptr;
+	int fd;
+	uint32_t u32;
+	uint64_t u64;
+} epoll_data_t;
+
+struct epoll_event {
+	uint32_t events;
+	epoll_data_t data;
+};
+#endif
 
 #include "jni.h"
 #include "jni_util.h"
@@ -57,7 +71,11 @@ Java_sun_nio_ch_EPoll_dataOffset(JNIEnv* env, jclass clazz)
 
 JNIEXPORT jint JNICALL
 Java_sun_nio_ch_EPoll_create(JNIEnv *env, jclass clazz) {
+#if !defined(__COSMOPOLITAN__)
     int epfd = epoll_create1(EPOLL_CLOEXEC);
+#else
+    int epfd = -1;
+#endif
     if (epfd < 0) {
         JNU_ThrowIOExceptionWithLastError(env, "epoll_create1 failed");
     }
@@ -74,7 +92,12 @@ Java_sun_nio_ch_EPoll_ctl(JNIEnv *env, jclass clazz, jint epfd,
     event.events = events;
     event.data.fd = fd;
 
+#if !defined(__COSMOPOLITAN__)
     res = epoll_ctl(epfd, (int)opcode, (int)fd, &event);
+#else
+    errno = ENOSYS;
+    res = -1;
+#endif
     return (res == 0) ? 0 : errno;
 }
 
@@ -83,7 +106,12 @@ Java_sun_nio_ch_EPoll_wait(JNIEnv *env, jclass clazz, jint epfd,
                            jlong address, jint numfds, jint timeout)
 {
     struct epoll_event *events = jlong_to_ptr(address);
+#if !defined(__COSMOPOLITAN__)
     int res = epoll_wait(epfd, events, numfds, timeout);
+#else
+    int res = -1;
+    errno = ENOSYS;
+#endif
     if (res < 0) {
         if (errno == EINTR) {
             return IOS_INTERRUPTED;

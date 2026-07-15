@@ -33,7 +33,15 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <poll.h>
+#if !defined(__COSMOPOLITAN__)
 #include <sys/inotify.h>
+#else
+struct inotify_event {
+	int wd;
+	uint32_t mask, cookie, len;
+	char name[];
+};
+#endif
 
 #include "sun_nio_fs_LinuxWatchService.h"
 
@@ -72,7 +80,12 @@ JNIEXPORT jint JNICALL
 Java_sun_nio_fs_LinuxWatchService_inotifyInit
     (JNIEnv* env, jclass clazz)
 {
+#if !defined(__COSMOPOLITAN__)
     int ifd = inotify_init();
+#else
+    int ifd = -1;
+    errno = ENOSYS;
+#endif
     if (ifd == -1) {
         throwUnixException(env, errno);
     }
@@ -83,10 +96,15 @@ JNIEXPORT jint JNICALL
 Java_sun_nio_fs_LinuxWatchService_inotifyAddWatch
     (JNIEnv* env, jclass clazz, jint fd, jlong address, jint mask)
 {
+#if !defined(__COSMOPOLITAN__)
     int wfd = -1;
     const char* path = (const char*)jlong_to_ptr(address);
 
     wfd = inotify_add_watch((int)fd, path, mask);
+#else
+    int wfd = -1;
+    errno = ENOSYS;
+#endif
     if (wfd == -1) {
         throwUnixException(env, errno);
     }
@@ -97,7 +115,12 @@ JNIEXPORT void JNICALL
 Java_sun_nio_fs_LinuxWatchService_inotifyRmWatch
     (JNIEnv* env, jclass clazz, jint fd, jint wd)
 {
+#if !defined(__COSMOPOLITAN__)
     int err = inotify_rm_watch((int)fd, (int)wd);
+#else
+    int err = -1;
+    errno = ENOSYS;
+#endif
     if (err == -1)
         throwUnixException(env, errno);
 }

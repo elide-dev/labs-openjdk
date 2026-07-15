@@ -231,7 +231,12 @@ Java_java_lang_ProcessHandleImpl_waitForProcessExit0(JNIEnv* env,
         siginfo_t siginfo;
         int options = WEXITED |  WNOWAIT;
         memset(&siginfo, 0, sizeof siginfo);
+#if !defined(__COSMOPOLITAN__)
         while (waitid(P_PID, pid, &siginfo, options) < 0) {
+#else
+        int wstatus;
+        while (waitpid(pid, &wstatus, options) < 0) {
+#endif
             switch (errno) {
                 case ECHILD:
                     return java_lang_ProcessHandleImpl_NOT_A_CHILD; // No child
