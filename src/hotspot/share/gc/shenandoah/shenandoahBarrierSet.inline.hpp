@@ -112,8 +112,8 @@ inline oop ShenandoahBarrierSet::load_reference_barrier(DecoratorSet decorators,
       _heap->is_concurrent_weak_root_in_progress() &&
       _heap->is_in_active_generation(obj) &&
       !_heap->marking_context()->is_marked(obj)
-      // For SVM we need an image heap check because image-heap objects are never reclaimed but
-      // also never marked. This mirrors the image-heap guards in ShenandoahReferenceProcessor.
+      // For SVM we need an image heap check because image-heap (and metaspace) objects are never
+      // reclaimed but also never marked. This mirrors the image-heap guards in ShenandoahReferenceProcessor.
       SVM_ONLY(&& !_heap->heap_region_containing(obj)->is_image_heap_or_metaspace())) {
     return nullptr;
   }
@@ -281,9 +281,7 @@ inline void ShenandoahBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_st
                               // Image heap objects are always live and never marked on SVM.
                               SVM_ONLY(&& !SVMImageHeap::is_image_heap_object(value))
                               && !(ShenandoahHeap::heap()->active_generation()->is_young()
-                                   && ShenandoahHeap::heap()->heap_region_containing(value)->is_old())
-                              // Image-heap objects are always live but never marked.
-                              SVM_ONLY(&& !ShenandoahHeap::heap()->heap_region_containing(value)->is_image_heap_or_metaspace()));
+                                   && ShenandoahHeap::heap()->heap_region_containing(value)->is_old()));
   shenandoah_assert_not_in_cset_if(addr, value, value != nullptr && !ShenandoahHeap::heap()->cancelled_gc());
   ShenandoahBarrierSet* const bs = ShenandoahBarrierSet::barrier_set();
   bs->satb_barrier<decorators>(addr);

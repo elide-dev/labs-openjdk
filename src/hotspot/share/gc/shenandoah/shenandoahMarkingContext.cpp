@@ -76,7 +76,7 @@ void ShenandoahMarkingContext::initialize_top_at_mark_start(ShenandoahHeapRegion
   HeapWord *bottom = r->bottom();
 #ifdef SVM
   // In the image heap we already have pre-populated objects
-  if (r->is_image_heap_or_metaspace()) {
+  if (r->is_image_heap()) {
     HeapWord* top = r->top();
     bottom = top;
   }
@@ -95,7 +95,7 @@ HeapWord* ShenandoahMarkingContext::top_bitmap(ShenandoahHeapRegion* r) {
 
 void ShenandoahMarkingContext::clear_bitmap(ShenandoahHeapRegion* r) {
 #ifdef SVM
-  // Don't process bitmaps in the image heap
+  // Don't process bitmaps in the image heap and the metaspace
   if (r->is_image_heap_or_metaspace()) return;
 #endif // SVM
   HeapWord* bottom = r->bottom();

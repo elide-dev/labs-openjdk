@@ -103,7 +103,7 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
 
 #ifdef SVM
     if (region->is_image_heap_or_metaspace()) {
-      // We don't collect the image heap
+      // We don't collect the image heap and the metaspace
       continue;
     }
 #endif // SVM
