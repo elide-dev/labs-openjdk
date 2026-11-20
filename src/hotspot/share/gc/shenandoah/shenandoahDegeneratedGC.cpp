@@ -46,10 +46,6 @@
 #include "runtime/vmThread.hpp"
 #include "utilities/events.hpp"
 
-#ifdef SVM
-#include "gc/shenandoah/shenandoahRuntimeCode.hpp"
-#endif
-
 namespace svm_gc {
 
 ShenandoahDegenGC::ShenandoahDegenGC(ShenandoahDegenPoint degen_point, ShenandoahGeneration* generation) :
@@ -94,13 +90,6 @@ void ShenandoahDegenGC::entry_degenerated() {
 
   heap->set_degenerated_gc_in_progress(true);
   op_degenerated();
-#ifdef SVM
-  if (SVMGlobalData::_clean_runtime_code_cache != nullptr) {
-    // A degenerated mark can condemn code just like full marking. Finish
-    // invalidation after relocation, including cycles with no collection set.
-    ShenandoahRuntimeCode::clean();
-  }
-#endif
   heap->set_degenerated_gc_in_progress(false);
   {
     ShenandoahTimingsTracker timing(ShenandoahPhaseTimings::degen_gc_propagate_gc_state);
@@ -226,6 +215,12 @@ void ShenandoahDegenGC::op_degenerated() {
         op_finish_mark();
       }
       assert(!heap->cancelled_gc(), "STW mark can not OOM");
+
+#ifdef SVM
+      // Free the runtime-compiled code that marking decided to unload, before any object is
+      // evacuated. If the concurrent cycle already finished marking, this does nothing.
+      heap->svm_clean_runtime_code_cache();
+#endif // SVM
 
       /* Degen select Collection Set. etc. */
       op_prepare_evacuation();

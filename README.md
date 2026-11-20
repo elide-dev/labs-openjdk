@@ -330,9 +330,10 @@ git checkout jdk-25.0.4+6 -- src/hotspot/share/gc/shenandoah/shenandoahHeapRegio
 ## Shenandoah Runtime Compilation
 
 The Shenandoah libraries support Truffle runtime compilation with matching Native Image sources.
-Code installation applies load-reference and SATB barriers to references stored in runtime code and its metadata.
-At safepoints, code roots participate in marking and relocation, and unreachable code follows the Native Image code-unloading lifecycle.
-Young and old generational cycles retain code references; code unloading waits for a whole-heap collection.
+Like G1, every heap region keeps the set of runtime-compiled code (nmethods) that references objects in it (`ShenandoahCodeRootSet`).
+Code installation registers the nmethod with those regions; evacuation and reference updating only visit the code roots of the collection set, and young marking only those of the young regions.
+Old and global marking (concurrent, degenerated or full) visits all runtime code at a safepoint after marking and decides which code to unload; unloaded code is freed during the same safepoint.
+A full collection clears all code roots before compaction, adjusts the references of all runtime code, rebuilds the code roots afterwards, and then frees the unloaded code.
 
 From the GraalVM _substratevm_ suite, run `mx shenandoah-truffle-test -H:CLibraryPath=<library-directory>` to build and execute the integration tests.
 Use `-H:ShenandoahDebugLevel=fastdebug` with the corresponding library to enable collector assertions.
