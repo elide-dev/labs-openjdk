@@ -42,19 +42,18 @@ class VMThread {
   static VM_Operation* _cur_vm_operation; // Current VM operation
 
  public:
-  // Returns the current vm operation if any. Unlike in HotSpot, any thread may call this: the
-  // value is published by the VM operation thread while it executes the operation at a safepoint,
-  // so other threads use it to tell which operation the current safepoint belongs to.
+  // Returns the current native VM operation if any. It is only set for native GC operations
+  // (see VM_Operation) and null while the VM thread executes any other VM operation.
+  // Unlike in HotSpot, any thread may call this: the value is published by the VM operation
+  // thread while it executes the operation at a safepoint, so other threads use it to tell
+  // which operation the current safepoint belongs to.
   static VM_Operation* vm_operation()             {
     return Atomic::load(&_cur_vm_operation);
   }
 
-  // Sets the currently executing VM operation and returns the previous one.
+  // Sets the currently executing native VM GC operation and returns the previous one.
   // Must only be called on the VM operation thread, around the actual execution
-  // of the operation (see svm_gc_execute_vm_operation_main). Using save/restore
-  // here (instead of in VMThread::execute, which may run on a queuing thread)
-  // keeps _cur_vm_operation correct even when the VM operation thread executes a
-  // nested VM operation (e.g. a GC triggered by an allocation failure).
+  // of the operation (see svm_gc_execute_vm_operation_main()).
   static VM_Operation* set_current_vm_operation(VM_Operation* op) {
     assert(Thread::current()->is_VM_thread(), "Must be");
     VM_Operation* prev = _cur_vm_operation;
