@@ -341,7 +341,7 @@ The test command disables the unimplemented Shenandoah performance counters with
 
 ## Shenandoah Runtime Metaspace
 
-The Native Image interface version is `250600`.
+The Native Image interface version is `250600` for Shenandoah and `250502` for G1 (upstream's 25.6 G1 interface, which Oracle GraalVM's G1 libraries also implement).
 Build matching Java and native collector sources together.
 Runtime-loaded classes use a bounded, permanent metaspace reservation with lazy commitment.
 Garbage collection scans references from metadata into the Java heap.
