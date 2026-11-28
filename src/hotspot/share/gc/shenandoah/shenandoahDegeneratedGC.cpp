@@ -75,7 +75,7 @@ bool ShenandoahDegenGC::collect(GCCause::Cause cause) {
 }
 
 void ShenandoahDegenGC::vmop_degenerated(GCCause::Cause cause) {
-  NOT_SVM(TraceCollectorStats tcs(ShenandoahHeap::heap()->monitoring_support()->full_stw_collection_counters());)
+  TraceCollectorStats tcs(ShenandoahHeap::heap()->monitoring_support()->full_stw_collection_counters());
   // For SVM the gross-timing tracker is created inside VM_ShenandoahDegeneratedGC::doit()
   // so it runs on the single VM operation thread (see VM_ShenandoahFullGC::vmop_entry_full).
   NOT_SVM(ShenandoahTimingsTracker timing(ShenandoahPhaseTimings::degen_gc_gross);)
