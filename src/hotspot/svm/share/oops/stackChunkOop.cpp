@@ -53,7 +53,12 @@ public:
 
   template <class T> inline void do_oop_work(T* p) {
     oop value = (oop)HeapAccess<>::oop_load(p);
-    HeapAccess<>::oop_store(p, value);
+    // An uncompressed null in a frame is the heap base, which oop_load decodes to nullptr, while
+    // oop_store writes nullptr as 0. Storing it back would turn the frame's null into a zero that
+    // compiled code does not treat as null. A null needs no barrier, so leave the slot unchanged.
+    if (value != nullptr) {
+      HeapAccess<>::oop_store(p, value);
+    }
   }
 };
 

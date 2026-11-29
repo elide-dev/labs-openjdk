@@ -279,7 +279,9 @@ inline void ShenandoahBarrierSet::AccessBarrier<decorators, BarrierSetT>::oop_st
   shenandoah_assert_marked_if(nullptr, value,
                               !CompressedOops::is_null(value) && ShenandoahHeap::heap()->is_evacuation_in_progress()
                               && !(ShenandoahHeap::heap()->active_generation()->is_young()
-                                   && ShenandoahHeap::heap()->heap_region_containing(value)->is_old()));
+                                   && ShenandoahHeap::heap()->heap_region_containing(value)->is_old())
+                              // Image-heap objects are always live but never marked.
+                              SVM_ONLY(&& !ShenandoahHeap::heap()->heap_region_containing(value)->is_image_heap_or_metaspace()));
   shenandoah_assert_not_in_cset_if(addr, value, value != nullptr && !ShenandoahHeap::heap()->cancelled_gc());
   ShenandoahBarrierSet* const bs = ShenandoahBarrierSet::barrier_set();
   bs->satb_barrier<decorators>(addr);
