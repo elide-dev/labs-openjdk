@@ -24,7 +24,7 @@
 #
 
 suite = {
-    "mxversion": "7.82.2",
+    "mxversion": "7.89.0",
     "name": "substratevm-gcs",
 
     "defaultLicense": "GPLv2-CPE",
