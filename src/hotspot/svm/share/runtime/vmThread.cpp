@@ -138,6 +138,7 @@ void VMThread::execute(VM_Operation* op) {
       break;
     case VM_Operation::VMOp_G1TryInitiateConcMark:
       SVMGlobalData::_try_initiate_conc_mark_op(heap_base, isolate_thread, op_data, &wrapper_data);
+      break;
     case VM_Operation::VMOp_ShenandoahFullGC:
       SVMGlobalData::_collect_full_op(heap_base, isolate_thread, op_data, &wrapper_data);
       break;
