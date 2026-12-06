@@ -89,7 +89,7 @@ bool ShenandoahFullGC::collect(GCCause::Cause cause) {
 
 void ShenandoahFullGC::vmop_entry_full(GCCause::Cause cause) {
   ShenandoahHeap* const heap = ShenandoahHeap::heap();
-  NOT_SVM(TraceCollectorStats tcs(heap->monitoring_support()->full_stw_collection_counters());)
+  TraceCollectorStats tcs(heap->monitoring_support()->full_stw_collection_counters());
   // In SVM the gross-timing tracker (which manipulates the global "current phase"
   // state) is created inside VM_ShenandoahFullGC::doit() so that, like the GC
   // session, it runs on the single VM operation thread and serializes with a GC
