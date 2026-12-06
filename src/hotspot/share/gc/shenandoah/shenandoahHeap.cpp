@@ -107,6 +107,7 @@
 #endif
 #ifdef SVM
 #include "svmGlobalData.hpp"
+#include "svmHeapAddressSpace.hpp"
 #endif
 
 namespace svm_gc {
@@ -123,7 +124,7 @@ public:
   virtual void work(uint worker_id) {
     ShenandoahHeapRegion* r = _regions.next();
     while (r != nullptr) {
-      if (r->is_committed() SVM_ONLY(&& !r->is_image_heap_or_metaspace())) {
+      if (r->is_committed()) {
         os::pretouch_memory(r->bottom(), r->end(), _page_size);
       }
       r = _regions.next();
@@ -151,7 +152,7 @@ public:
       size_t end   = (r->index() + 1) * ShenandoahHeapRegion::region_size_bytes() / MarkBitMap::heap_map_factor();
       assert (end <= _bitmap_size, "end is sane: %zu < %zu", end, _bitmap_size);
 
-      if (r->is_committed() SVM_ONLY(&& !r->is_image_heap_or_metaspace())) {
+      if (r->is_committed()) {
         os::pretouch_memory(_bitmap_base + start, _bitmap_base + end, _page_size);
       }
 
@@ -221,8 +222,13 @@ jint ShenandoahHeap::initialize() {
 #ifndef SVM
   ReservedHeapSpace heap_rs = Universe::reserve_heap(max_byte_size, heap_alignment);
 #else
+  // The metaspace regions come first, followed by the closed and the open image heap regions.
+  guarantee(is_aligned(SVMGlobalData::_metaspace_size, ShenandoahHeapRegion::region_size_bytes()), "metaspace must be region-aligned");
+  SVMGlobalData::_metaspace_regions = (int)(SVMGlobalData::_metaspace_size / ShenandoahHeapRegion::region_size_bytes());
+  int metaspace_regions = SVMGlobalData::_metaspace_regions;
   int image_heap_regions = SVMGlobalData::_closed_image_heap_regions + SVMGlobalData::_open_image_heap_regions;
-  size_t image_heap_size = (SVMGlobalData::_metaspace_regions + image_heap_regions) * ShenandoahHeapRegion::region_size_bytes();
+  // Size of the regions that are never collected (metaspace and image heap) at the start of the heap.
+  size_t image_heap_size = (metaspace_regions + image_heap_regions) * ShenandoahHeapRegion::region_size_bytes();
   ReservedHeapSpace heap_rs = ReservedHeapSpace(SVMIsolateData::_heap_base, max_byte_size + SVMGlobalData::_null_regions_size, SVMGlobalData::_heap_base_alignment, heap_page_size, SVMGlobalData::_null_regions_size);
   MemRegion heap_region_without_image_heap((HeapWord*)(heap_rs.base() + image_heap_size), (heap_rs.size() - image_heap_size) / HeapWordSize);
 #endif // !SVM
@@ -426,12 +432,15 @@ jint ShenandoahHeap::initialize() {
       ShenandoahHeapRegion* r = new (loc) ShenandoahHeapRegion(start, i, is_committed);
 #else
       ShenandoahHeapRegion* r;
-      if (i < (size_t)SVMGlobalData::_metaspace_regions) {
+      if (i < (size_t)metaspace_regions) {
+        // Metaspace regions start empty. ShenandoahMetaspace commits their memory when it allocates in them.
         r = new (loc) ShenandoahHeapRegion(start, i, start, ShenandoahNIRegionType::Metaspace);
-      } else if (i < (size_t)(SVMGlobalData::_metaspace_regions + image_heap_regions)) {
-        size_t image_index = i - SVMGlobalData::_metaspace_regions;
-        HeapWord* top = start + (ShenandoahHeapRegion::region_size_words() - (SVMIsolateData::_image_heap_region_free_spaces->int_at(image_index) / HeapWordSize));
-        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_index));
+        log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
+                      (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(start), p2i(start + ShenandoahHeapRegion::region_size_words()));
+      } else if (i < (size_t)(metaspace_regions + image_heap_regions)) {
+        int image_heap_index = (int)i - metaspace_regions;
+        HeapWord* top = start + (r->region_size_words() - (SVMIsolateData::_image_heap_region_free_spaces->int_at(image_heap_index) / HeapWordSize));
+        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_heap_index));
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(top), p2i(start + ShenandoahHeapRegion::region_size_words()));
       } else {
@@ -544,6 +553,7 @@ void ShenandoahHeap::initialize_mode() {
     vm_exit_during_initialization("Unknown -XX:ShenandoahGCMode option (null)");
   }
   _gc_mode->initialize_flags();
+#ifndef SVM
   if (_gc_mode->is_diagnostic() && !UnlockDiagnosticVMOptions) {
     vm_exit_during_initialization(
             err_msg("GC mode \"%s\" is diagnostic, and must be enabled via -XX:+UnlockDiagnosticVMOptions.",
@@ -554,6 +564,7 @@ void ShenandoahHeap::initialize_mode() {
             err_msg("GC mode \"%s\" is experimental, and must be enabled via -XX:+UnlockExperimentalVMOptions.",
                     _gc_mode->name()));
   }
+#endif // !SVM
 }
 
 void ShenandoahHeap::initialize_heuristics() {
@@ -1883,7 +1894,7 @@ private:
 #ifdef SVM
       // The image heap and the metaspace are never marked. Their objects are walked separately and
       // their references into the collected heap are roots (see ShenandoahOpenImageHeapRoots).
-      if (SVMImageHeap::is_image_heap_object(obj) || SVMMetaspace::is_in_address_space(obj)) {
+      if (SVMHeapAddressSpace::is_image_heap_or_metaspace_object(obj)) {
         return;
       }
 #endif // SVM
@@ -1970,7 +1981,7 @@ bool ShenandoahHeap::prepare_aux_bitmap_for_iteration() {
   // The image heap and the metaspace at the start of the heap are never marked,
   // so only clear the part of the bitmap that covers the collected heap.
   size_t first = 0;
-  while (first < num_regions() && (get_region(first)->is_image_heap() || SVMMetaspace::is_in_address_space(get_region(first)->bottom()))) {
+  while (first < num_regions() && get_region(first)->is_image_heap_or_metaspace()) {
     first++;
   }
   if (first < num_regions()) {
@@ -2035,7 +2046,7 @@ private:
 #ifdef SVM
       // The image heap and the metaspace are never marked. Their objects are walked separately and
       // their references into the collected heap are roots (see ShenandoahOpenImageHeapRoots).
-      if (SVMImageHeap::is_image_heap_object(obj) || SVMMetaspace::is_in_address_space(obj)) {
+      if (SVMHeapAddressSpace::is_image_heap_or_metaspace_object(obj)) {
         return;
       }
 #endif // SVM

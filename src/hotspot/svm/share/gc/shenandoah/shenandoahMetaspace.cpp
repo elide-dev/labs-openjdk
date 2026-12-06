@@ -25,18 +25,17 @@
 
 #include "gc/shenandoah/shenandoahHeap.inline.hpp"
 #include "gc/shenandoah/shenandoahHeapRegion.inline.hpp"
-
 #include "oops/arrayOop.hpp"
 #include "oops/instanceKlass.hpp"
 #include "oops/klass.inline.hpp"
 #include "oops/oop.inline.hpp"
 #include "runtime/javaThread.hpp"
 #include "runtime/mutexLocker.hpp"
+#include "runtime/os.hpp"
 #include "utilities/align.hpp"
 #include "utilities/copy.hpp"
 #include "svmGlobalData.hpp"
 #include "gc/shenandoah/shenandoahMetaspace.hpp"
-
 
 namespace svm_gc {
 
@@ -63,10 +62,6 @@ void ShenandoahMetaspace::update_used_at_last_gc() {
   _used_at_last_gc = _used;
 }
 
-size_t ShenandoahMetaspace::waste() {
-  return SVMGlobalData::_metaspace_size - _used;
-}
-
 oop ShenandoahMetaspace::allocate_instance(InstanceKlass* klass) {
   assert(klass != nullptr && klass->is_instance_klass(), "must be");
   return allocate(klass, klass->size_helper(), -1, ObjectAllocation);
@@ -90,25 +85,27 @@ oop ShenandoahMetaspace::allocate_array(Klass* klass, int length, AllocationKind
 
 oop ShenandoahMetaspace::allocate(Klass* klass, size_t word_size, int array_length, AllocationKind allocation_kind) {
   DEBUG_ONLY(JavaThread::current()->check_for_valid_safepoint_state());
-  assert(!Heap_lock->owned_by_self(), "heap lock must not be held");
+  assert(!SafepointSynchronize::is_at_safepoint(), "metaspace allocation must not happen at a safepoint");
   assert(word_size > 0, "must be");
 
-  if (word_size > (size_t)SVMGlobalData::_metaspace_regions * ShenandoahHeapRegion::region_size_words()) {
+  size_t region_words = ShenandoahHeapRegion::region_size_words();
+  if (word_size > (size_t)SVMGlobalData::_metaspace_regions * region_words) {
     return nullptr;
   }
 
   MutexLocker ml(Heap_lock);
-  // Metaspace objects are humongous only above one full region, independently of the Java heap's humongous threshold.
-  if (word_size > ShenandoahHeapRegion::region_size_words()) {
+  if (word_size > region_words) {
     return allocate_humongous(klass, word_size, array_length, allocation_kind);
   }
 
   ShenandoahHeap* heap = ShenandoahHeap::heap();
-
   // A failed allocation must leave the current region available for smaller objects.
   for (uint region_index = _current_region; region_index < (uint)SVMGlobalData::_metaspace_regions; region_index++) {
     ShenandoahHeapRegion* region = heap->get_region(region_index);
     assert(region->is_metaspace(), "must be");
+    if (region->is_humongous()) {
+      continue;
+    }
 
     HeapWord* mem = region->top();
     if (pointer_delta(region->end(), mem) < word_size) {
@@ -116,9 +113,8 @@ oop ShenandoahMetaspace::allocate(Klass* klass, size_t word_size, int array_leng
     }
     commit_regions(region_index + 1);
 
-    HeapWord* new_top = mem + word_size;
     oop result = initialize_object(mem, klass, word_size, array_length);
-    region->set_top_release(new_top);
+    region->set_top_release(mem + word_size);
     _current_region = region_index;
     record_allocation(word_size, allocation_kind);
     return result;
@@ -134,7 +130,8 @@ oop ShenandoahMetaspace::allocate_humongous(Klass* klass, size_t word_size, int 
     first_region++;
   }
 
-  uint region_count = (uint)((word_size + ShenandoahHeapRegion::region_size_words() - 1) / ShenandoahHeapRegion::region_size_words());
+  size_t region_words = ShenandoahHeapRegion::region_size_words();
+  uint region_count = (uint)align_up(word_size, region_words) / (uint)region_words;
   uint end_region = first_region + region_count;
   if (end_region > (uint)SVMGlobalData::_metaspace_regions) {
     return nullptr;
@@ -144,11 +141,9 @@ oop ShenandoahMetaspace::allocate_humongous(Klass* klass, size_t word_size, int 
   ShenandoahHeapRegion* first = heap->get_region(first_region);
   HeapWord* memory = first->bottom();
   HeapWord* object_end = memory + word_size;
-  first->make_metaspace_humongous(true);
-
+  first->make_metaspace_humongous_start();
   for (uint i = first_region + 1; i < end_region; i++) {
-    ShenandoahHeapRegion* region = heap->get_region(i);
-    region->make_metaspace_humongous(false);
+    heap->get_region(i)->make_metaspace_humongous_cont();
   }
 
   oop result = initialize_object(memory, klass, word_size, array_length);
@@ -184,8 +179,8 @@ void ShenandoahMetaspace::commit_regions(uint end_region) {
   while (_committed_regions < end_region) {
     ShenandoahHeapRegion* region = heap->get_region(_committed_regions);
     assert(region->is_metaspace(), "must be");
-    os::commit_memory_or_exit((char*)region->bottom(), ShenandoahHeapRegion::region_size_bytes(),
-                             false, "Cannot commit Shenandoah metaspace");
+    os::commit_memory_or_exit((char*)region->bottom(), ShenandoahHeapRegion::region_size_bytes(), false,
+                              "Cannot commit metaspace memory");
     _committed_regions++;
   }
 }
@@ -195,11 +190,9 @@ bool ShenandoahMetaspace::is_in_allocated_memory(const void* address) const {
     return false;
   }
 
-  ShenandoahHeap* heap = ShenandoahHeap::heap();
-  ShenandoahHeapRegion* region = heap->heap_region_containing(address);
+  ShenandoahHeapRegion* region = ShenandoahHeap::heap()->heap_region_containing(address);
   const HeapWord* value = static_cast<const HeapWord*>(address);
   return region != nullptr && region->is_metaspace() && value >= region->bottom() && value < region->top_acquire();
 }
-
 
 } // namespace svm_gc

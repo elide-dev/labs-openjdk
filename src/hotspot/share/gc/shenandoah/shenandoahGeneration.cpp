@@ -54,7 +54,7 @@ public:
   void heap_region_do(ShenandoahHeapRegion* region) override {
     assert(!_heap->is_uncommit_in_progress(), "Cannot uncommit bitmaps while resetting them.");
 #ifdef SVM
-    // Don't process bitmaps in the image heap
+    // Don't process bitmaps in the image heap and the metaspace
     if (region->is_image_heap_or_metaspace()) return;
 #endif // SVM
     if (PREPARE_FOR_CURRENT_CYCLE) {
@@ -137,6 +137,7 @@ public:
 };
 
 void ShenandoahGeneration::confirm_heuristics_mode() {
+#ifndef SVM
   if (_heuristics->is_diagnostic() && !UnlockDiagnosticVMOptions) {
     vm_exit_during_initialization(
             err_msg("Heuristics \"%s\" is diagnostic, and must be enabled via -XX:+UnlockDiagnosticVMOptions.",
@@ -147,6 +148,7 @@ void ShenandoahGeneration::confirm_heuristics_mode() {
             err_msg("Heuristics \"%s\" is experimental, and must be enabled via -XX:+UnlockExperimentalVMOptions.",
                     _heuristics->name()));
   }
+#endif // !SVM
 }
 
 ShenandoahHeuristics* ShenandoahGeneration::initialize_heuristics(ShenandoahMode* gc_mode) {

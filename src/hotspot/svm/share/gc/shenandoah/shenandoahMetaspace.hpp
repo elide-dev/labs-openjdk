@@ -29,18 +29,39 @@
 #include "oops/oop.hpp"
 #include "svmMetaspace.hpp"
 
-
 namespace svm_gc {
 
 class InstanceKlass;
 class Klass;
 
-// Permanent, non-moving runtime metadata in a bounded prefix of the heap reservation.
-// Allocation initializes the complete object before release-publishing the region top.
-// Root scanning acquires that top and traces outgoing references. Reference referents
-// remain subject to normal weak-reference processing. Class unloading is not supported.
+// Manages Java objects allocated in the Shenandoah metaspace regions (runtime-created DynamicHubs and
+// their metadata arrays, see the SubstrateVM Metaspace interface). Until class unloading is
+// supported, the metaspace follows the same model as the open image heap (and as G1Metaspace):
+//  - Objects are always live and are never marked, evacuated, compacted, or reclaimed. The regions
+//    are never part of a collection set, carry no generation affiliation, and are skipped by all
+//    region iterations that only apply to the collected heap (is_image_heap_or_metaspace()).
+//  - Their references into the collected heap are roots that are scanned, updated, and adjusted
+//    together with the open image heap (see ShenandoahOpenImageHeapRoots). Reference stores use the
+//    normal barriers.
+//  - Unlike java.lang.ref.Reference objects in the image heap, those in the metaspace are not
+//    expected (no SubstrateVM code allocates them there).
+//
+// Allocation and commitment:
+// The metaspace occupies the first regions of the heap reservation (followed by the image heap).
+// Objects are bump-allocated at run time under the Heap_lock, and allocation fails (returns
+// nullptr) when the fixed reservation is exhausted. Region memory is committed on demand.
+// Objects larger than a region are allocated in consecutive empty regions, which then become
+// humongous start/continuation regions.
+//
+// Concurrency invariants:
+// Allocations happen in VM state and therefore never overlap a safepoint, so the root scans in
+// GC pauses see stable region tops. An allocation initializes the object before publishing the new
+// top with a release store, so concurrent readers of the top (is_in_allocated_memory()) only see
+// initialized objects. Objects allocated after a root scan contain no references until Java code
+// stores them, and those stores go through the SATB and card barriers.
 class ShenandoahMetaspace : public SVMMetaspace {
  public:
+  // Must match MetaspaceAllocationKind in ShenandoahAllocationSupport on the SubstrateVM side.
   enum AllocationKind {
     DynamicHubAllocation = 0,
     ByteArrayAllocation = 1,
@@ -75,11 +96,9 @@ class ShenandoahMetaspace : public SVMMetaspace {
 
   static size_t used() { return _used; }
   static size_t used_at_last_gc() { return _used_at_last_gc; }
-  static size_t waste();
   static size_t allocation_count(AllocationKind allocation_kind) { return _allocation_counts[allocation_kind]; }
   static size_t allocation_size(AllocationKind allocation_kind) { return _allocation_sizes[allocation_kind]; }
 };
-
 
 } // namespace svm_gc
 
