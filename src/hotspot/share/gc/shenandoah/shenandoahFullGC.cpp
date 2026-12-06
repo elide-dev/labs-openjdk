@@ -67,6 +67,7 @@
 #include "utilities/events.hpp"
 #include "utilities/growableArray.hpp"
 #ifdef SVM
+#include "gc/shenandoah/shenandoahRuntimeCode.hpp"
 #include "svmHeapAddressSpace.hpp"
 #endif // SVM
 
@@ -286,6 +287,13 @@ void ShenandoahFullGC::do_it(GCCause::Cause gc_cause) {
   if (ShenandoahVerify) {
     heap->verifier()->verify_after_fullgc();
   }
+
+#ifdef SVM
+  if (SVMGlobalData::_clean_runtime_code_cache != nullptr) {
+    // Invalidation calls Java and must follow relocation of all live references.
+    ShenandoahRuntimeCode::clean();
+  }
+#endif
 
   if (VerifyAfterGC) {
     Universe::verify();

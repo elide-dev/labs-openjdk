@@ -306,6 +306,10 @@ void ShenandoahRootAdjuster::roots_do(uint worker_id, OopClosure* oops) {
   NOT_SVM(_code_roots.nmethods_do(adjust_code_closure, worker_id);)
   _thread_roots.oops_do(oops, nullptr, worker_id);
 #ifdef SVM
+  if (worker_id == 0) {
+    NMethodToOopClosure code(oops, NMethodToOopClosure::FixRelocations);
+    CodeCache::nmethods_do(&code);
+  }
   _open_image_heap_roots.oops_do(oops, worker_id);
 #endif // SVM
 }
