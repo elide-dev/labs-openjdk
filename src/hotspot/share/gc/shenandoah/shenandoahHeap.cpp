@@ -423,28 +423,29 @@ jint ShenandoahHeap::initialize() {
   {
     ShenandoahHeapLocker locker(lock());
     _free_set = new ShenandoahFreeSet(this, _num_regions);
+    const double empty_time = os::elapsedTime();
     for (size_t i = 0; i < _num_regions; i++) {
       HeapWord* start = (HeapWord*)sh_rs.base() + ShenandoahHeapRegion::region_size_words() * i;
       bool is_committed = i < num_committed_regions;
       void* loc = region_storage.base() + i * region_align;
 
 #ifndef SVM
-      ShenandoahHeapRegion* r = new (loc) ShenandoahHeapRegion(start, i, is_committed);
+      ShenandoahHeapRegion* r = new (loc) ShenandoahHeapRegion(start, i, is_committed, empty_time);
 #else
       ShenandoahHeapRegion* r;
       if (i < (size_t)metaspace_regions) {
         // Metaspace regions start empty. ShenandoahMetaspace commits their memory when it allocates in them.
-        r = new (loc) ShenandoahHeapRegion(start, i, start, ShenandoahNIRegionType::Metaspace);
+        r = new (loc) ShenandoahHeapRegion(start, i, start, ShenandoahNIRegionType::Metaspace, empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(start), p2i(start + ShenandoahHeapRegion::region_size_words()));
       } else if (i < (size_t)(metaspace_regions + image_heap_regions)) {
         int image_heap_index = (int)i - metaspace_regions;
         HeapWord* top = start + (r->region_size_words() - (SVMIsolateData::_image_heap_region_free_spaces->int_at(image_heap_index) / HeapWordSize));
-        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_heap_index));
+        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_heap_index), empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(top), p2i(start + ShenandoahHeapRegion::region_size_words()));
       } else {
-        r = new (loc) ShenandoahHeapRegion(start, i, is_committed);
+        r = new (loc) ShenandoahHeapRegion(start, i, is_committed, empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(start), p2i(start + ShenandoahHeapRegion::region_size_words()));
       }

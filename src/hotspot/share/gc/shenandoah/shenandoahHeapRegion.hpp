@@ -380,9 +380,11 @@ private:
 #endif // SVM
 
 public:
-  ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed);
+  // empty_time is the current os::elapsedTime(). The caller reads the clock once for all regions
+  // instead of once per region: there are tens of thousands of regions in a large heap.
+  ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed, double empty_time);
 #ifdef SVM
-  ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state);
+  ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state, double empty_time);
 #endif // SVM
   static const size_t MIN_NUM_REGIONS = 10;
 
