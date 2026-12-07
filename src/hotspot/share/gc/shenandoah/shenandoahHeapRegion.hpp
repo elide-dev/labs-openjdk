@@ -248,6 +248,8 @@ public:
   // Only used by ShenandoahMetaspace, which allocates humongous objects in empty metaspace regions.
   void make_metaspace_humongous_start();
   void make_metaspace_humongous_cont();
+  // The state of a region that is not materialized yet (see ShenandoahHeap::_materialized_regions).
+  static int virgin_region_state() { return _empty_uncommitted; }
 #endif // SVM
 
   // Primitive state predicates

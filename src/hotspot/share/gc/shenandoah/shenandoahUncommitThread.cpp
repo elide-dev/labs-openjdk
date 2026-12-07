@@ -91,7 +91,9 @@ bool ShenandoahUncommitThread::has_work(double shrink_before, size_t shrink_unti
     return false;
   }
 
-  for (size_t i = 0; i < _heap->num_regions(); i++) {
+  // Virgin regions are uncommitted (see ShenandoahHeap::_materialized_regions).
+  const size_t num_regions = NOT_SVM(_heap->num_regions()) SVM_ONLY(_heap->svm_materialized_regions());
+  for (size_t i = 0; i < num_regions; i++) {
     ShenandoahHeapRegion *r = _heap->get_region(i);
     if (r->is_empty_committed() && (r->empty_time() < shrink_before)) {
       return true;
@@ -170,7 +172,8 @@ size_t ShenandoahUncommitThread::do_uncommit_work(double shrink_before, size_t s
   // the end of it. It is more efficient to uncommit from the end, so that applications
   // could enjoy the near committed regions. GC allocations are much less frequent,
   // and therefore can accept the committing costs.
-  for (size_t i = _heap->num_regions(); i > 0; i--) {
+  // Virgin regions are uncommitted (see ShenandoahHeap::_materialized_regions).
+  for (size_t i = NOT_SVM(_heap->num_regions()) SVM_ONLY(_heap->svm_materialized_regions()); i > 0; i--) {
     if (!is_uncommit_allowed()) {
       // GC wants to start, so the uncommit operation must stop
       break;

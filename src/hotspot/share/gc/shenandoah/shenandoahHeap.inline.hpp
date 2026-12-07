@@ -663,11 +663,25 @@ inline void ShenandoahHeap::marked_object_oop_iterate(ShenandoahHeapRegion* regi
 
 inline ShenandoahHeapRegion* ShenandoahHeap::get_region(size_t region_idx) const {
   if (region_idx < _num_regions) {
+#ifdef SVM
+    if (svm_is_virgin_region(region_idx)) {
+      return svm_materialize_region(region_idx);
+    }
+#endif // SVM
     return _regions[region_idx];
   } else {
     return nullptr;
   }
 }
+
+#ifdef SVM
+inline ShenandoahHeapRegion* ShenandoahHeap::svm_get_region_if_materialized(size_t region_idx) const {
+  if (region_idx < _num_regions && !svm_is_virgin_region(region_idx)) {
+    return _regions[region_idx];
+  }
+  return nullptr;
+}
+#endif // SVM
 
 inline ShenandoahMarkingContext* ShenandoahHeap::marking_context() const {
   return _marking_context;

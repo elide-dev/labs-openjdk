@@ -31,6 +31,9 @@
 #include "gc/shenandoah/shenandoahMarkingContext.inline.hpp"
 #include "logging/log.hpp"
 #include "logging/logTag.hpp"
+#ifdef SVM
+#include "memory/allocation.inline.hpp"
+#endif // SVM
 #include "runtime/globals_extension.hpp"
 #include "utilities/quickSort.hpp"
 
@@ -64,14 +67,23 @@ ShenandoahHeuristics::ShenandoahHeuristics(ShenandoahSpaceInfo* space_info) :
   size_t num_regions = ShenandoahHeap::heap()->num_regions();
   assert(num_regions > 0, "Sanity");
 
+#ifndef SVM
   _region_data = NEW_C_HEAP_ARRAY(RegionData, num_regions, mtGC);
   for (size_t i = 0; i < num_regions; i++) {
     _region_data[i].clear();
   }
+#else
+  // Zero-filled memory, which is what RegionData::clear() writes, that is only touched when it is used.
+  _region_data = MmapArrayAllocator<RegionData>::allocate(num_regions, mtGC);
+#endif // !SVM
 }
 
 ShenandoahHeuristics::~ShenandoahHeuristics() {
+#ifndef SVM
   FREE_C_HEAP_ARRAY(RegionGarbage, _region_data);
+#else
+  MmapArrayAllocator<RegionData>::free(_region_data, ShenandoahHeap::heap()->num_regions());
+#endif // !SVM
 }
 
 void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collection_set) {

@@ -177,6 +177,11 @@ inline bool ShenandoahFreeSet::can_allocate_from(ShenandoahHeapRegion *r) const 
 }
 
 inline bool ShenandoahFreeSet::can_allocate_from(size_t idx) const {
+#ifdef SVM
+  if (_heap->svm_is_virgin_region(idx)) {
+    return true; // Virgin regions are empty, see ShenandoahHeap::_materialized_regions.
+  }
+#endif // SVM
   ShenandoahHeapRegion* r = _heap->get_region(idx);
   return can_allocate_from(r);
 }
@@ -191,6 +196,11 @@ inline size_t ShenandoahFreeSet::alloc_capacity(ShenandoahHeapRegion *r) const {
 }
 
 inline size_t ShenandoahFreeSet::alloc_capacity(size_t idx) const {
+#ifdef SVM
+  if (_heap->svm_is_virgin_region(idx)) {
+    return ShenandoahHeapRegion::region_size_bytes(); // Virgin regions are empty.
+  }
+#endif // SVM
   ShenandoahHeapRegion* r = _heap->get_region(idx);
   return alloc_capacity(r);
 }
@@ -415,17 +425,25 @@ bool ShenandoahRegionPartitions::available_implies_empty(size_t available_in_reg
 
 void ShenandoahRegionPartitions::move_from_partition_to_partition(idx_t idx, ShenandoahFreeSetPartitionId orig_partition,
                                                                   ShenandoahFreeSetPartitionId new_partition, size_t available) {
+#ifdef ASSERT
+#ifdef SVM
+  // Only used by the asserts below. Don't materialize virgin regions, which are empty.
+  ShenandoahHeapRegion* r = ShenandoahHeap::heap()->svm_get_region_if_materialized(idx);
+  assert(r != nullptr || available == _region_size_bytes, "virgin regions are empty");
+#else
   ShenandoahHeapRegion* r = ShenandoahHeap::heap()->get_region(idx);
+#endif // SVM
+#endif // ASSERT
   shenandoah_assert_heaplocked();
   assert (idx < _max, "index is sane: %zu < %zu", idx, _max);
   assert (orig_partition < NumPartitions, "Original partition must be valid");
   assert (new_partition < NumPartitions, "New partition must be valid");
   assert (available <= _region_size_bytes, "Available cannot exceed region size");
   assert (_membership[int(orig_partition)].is_set(idx), "Cannot move from partition unless in partition");
-  assert ((r != nullptr) && ((r->is_trash() && (available == _region_size_bytes)) ||
-                             (r->used() + available == _region_size_bytes)),
+  assert (SVM_ONLY(r == nullptr ||) ((r != nullptr) && ((r->is_trash() && (available == _region_size_bytes)) ||
+                             (r->used() + available == _region_size_bytes))),
           "Used: %zu + available: %zu should equal region size: %zu",
-          ShenandoahHeap::heap()->get_region(idx)->used(), available, _region_size_bytes);
+          r->used(), available, _region_size_bytes);
 
   // Expected transitions:
   //  During rebuild:         Mutator => Collector
@@ -876,6 +894,15 @@ void ShenandoahFreeSet::update_allocation_bias() {
     _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, (non_empty_on_right < non_empty_on_left));
     _alloc_bias_weight = INITIAL_ALLOC_BIAS_WEIGHT;
   }
+#ifdef SVM
+  // Until the first GC cycle materializes all regions, allocate from low to high memory. The right-to-left
+  // bias would start allocating in the highest region, which materializes all regions below it (see
+  // ShenandoahHeap::_materialized_regions) and commits memory, although the initially committed regions
+  // are at the low end of the heap.
+  if (_heap->svm_materialized_regions() < _heap->num_regions()) {
+    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, true);
+  }
+#endif // SVM
 }
 
 template<typename Iter>
@@ -1443,7 +1470,13 @@ void ShenandoahFreeSet::find_regions_with_alloc_capacity(size_t &young_cset_regi
   size_t old_collector_used = 0;
 
   size_t num_regions = _heap->num_regions();
+#ifdef SVM
+  // Virgin regions are added to the Mutator partition after this loop, without materializing them.
+  const size_t num_materialized_regions = _heap->svm_materialized_regions();
+  for (size_t idx = 0; idx < num_materialized_regions; idx++) {
+#else
   for (size_t idx = 0; idx < num_regions; idx++) {
+#endif // SVM
     ShenandoahHeapRegion* region = _heap->get_region(idx);
     if (region->is_trash()) {
       // Trashed regions represent regions that had been in the collection partition but have not yet been "cleaned up".
@@ -1510,6 +1543,20 @@ void ShenandoahFreeSet::find_regions_with_alloc_capacity(size_t &young_cset_regi
       }
     }
   }
+#ifdef SVM
+  // Virgin regions are empty, uncommitted, FREE regions (see ShenandoahHeap::_materialized_regions), so
+  // they all go into the Mutator partition with their full capacity, like the loop above would do.
+  for (size_t idx = num_materialized_regions; idx < num_regions; idx++) {
+    _partitions.raw_assign_membership(idx, ShenandoahFreeSetPartitionId::Mutator);
+  }
+  if (num_materialized_regions < num_regions) {
+    mutator_leftmost = MIN2(mutator_leftmost, num_materialized_regions);
+    mutator_rightmost = num_regions - 1;
+    mutator_leftmost_empty = MIN2(mutator_leftmost_empty, num_materialized_regions);
+    mutator_rightmost_empty = num_regions - 1;
+    mutator_regions += num_regions - num_materialized_regions;
+  }
+#endif // SVM
   log_debug(gc, free)("  At end of prep_to_rebuild, mutator_leftmost: %zu"
                       ", mutator_rightmost: %zu"
                       ", mutator_leftmost_empty: %zu"
@@ -1773,14 +1820,25 @@ void ShenandoahFreeSet::compute_young_and_old_reserves(size_t young_cset_regions
 void ShenandoahFreeSet::reserve_regions(size_t to_reserve, size_t to_reserve_old, size_t &old_region_count) {
   for (size_t i = _heap->num_regions(); i > 0; i--) {
     size_t idx = i - 1;
+#ifdef SVM
+    // Don't materialize virgin regions: they are empty, unaffiliated and not trash.
+    ShenandoahHeapRegion* r = _heap->svm_get_region_if_materialized(idx);
+#else
     ShenandoahHeapRegion* r = _heap->get_region(idx);
+#endif // SVM
     if (!_partitions.in_free_set(ShenandoahFreeSetPartitionId::Mutator, idx)) {
       continue;
     }
 
+#ifdef SVM
+    size_t ac = (r == nullptr) ? ShenandoahHeapRegion::region_size_bytes() : alloc_capacity(r);
+    assert (ac > 0, "Membership in free set implies has capacity");
+    assert (r == nullptr || !r->is_old() || r->is_trash(), "Except for trash, mutator_is_free regions should not be affiliated OLD");
+#else
     size_t ac = alloc_capacity(r);
     assert (ac > 0, "Membership in free set implies has capacity");
     assert (!r->is_old() || r->is_trash(), "Except for trash, mutator_is_free regions should not be affiliated OLD");
+#endif // SVM
 
     bool move_to_old_collector = _partitions.available_in(ShenandoahFreeSetPartitionId::OldCollector) < to_reserve_old;
     bool move_to_collector = _partitions.available_in(ShenandoahFreeSetPartitionId::Collector) < to_reserve;
@@ -1794,7 +1852,7 @@ void ShenandoahFreeSet::reserve_regions(size_t to_reserve, size_t to_reserve_old
       // We give priority to OldCollector partition because we desire to pack OldCollector regions into higher
       // addresses than Collector regions.  Presumably, OldCollector regions are more "stable" and less likely to
       // be collected in the near future.
-      if (r->is_trash() || !r->is_affiliated()) {
+      if (SVM_ONLY(r == nullptr ||) r->is_trash() || !r->is_affiliated()) {
         // OLD regions that have available memory are already in the old_collector free set.
         _partitions.move_from_partition_to_partition(idx, ShenandoahFreeSetPartitionId::Mutator,
                                                      ShenandoahFreeSetPartitionId::OldCollector, ac);
@@ -1859,14 +1917,24 @@ void ShenandoahFreeSet::establish_old_collector_alloc_bias() {
 
   for (idx_t index = left_idx; index < middle; index++) {
     if (_partitions.in_free_set(ShenandoahFreeSetPartitionId::OldCollector, index)) {
+#ifdef SVM
+      // Don't materialize virgin regions (they are empty). Old collector regions are not trash, so this is r->free().
+      available_in_first_half += alloc_capacity((size_t) index);
+#else
       ShenandoahHeapRegion* r = heap->get_region((size_t) index);
       available_in_first_half += r->free();
+#endif // SVM
     }
   }
   for (idx_t index = middle; index <= right_idx; index++) {
     if (_partitions.in_free_set(ShenandoahFreeSetPartitionId::OldCollector, index)) {
+#ifdef SVM
+      // Don't materialize virgin regions (they are empty). Old collector regions are not trash, so this is r->free().
+      available_in_second_half += alloc_capacity((size_t) index);
+#else
       ShenandoahHeapRegion* r = heap->get_region(index);
       available_in_second_half += r->free();
+#endif // SVM
     }
   }
 
