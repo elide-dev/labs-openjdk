@@ -93,34 +93,13 @@ static inline jlong convert_size_t_to_jlong(size_t val) {
   LP64_ONLY(return (jlong)MIN2(val, (size_t)max_jlong);)
 }
 
-class ShenandoahCodeRegistrationClosure : public OopClosure {
-  template <class T> void work(T* p) {
-    T raw = RawAccess<>::oop_load(p);
-    oop obj = CompressedOops::decode(raw);
-    if (obj == nullptr) return;
-    ShenandoahHeap* heap = ShenandoahHeap::heap();
-    ShenandoahBarrierSet* bs = ShenandoahBarrierSet::barrier_set();
-    if (heap->has_forwarded_objects()) {
-      obj = bs->load_reference_barrier(ON_STRONG_OOP_REF, obj, p);
-      RawAccess<>::oop_store(p, obj);
-    }
-    if (heap->is_concurrent_mark_in_progress() && !SVMImageHeap::is_image_heap_or_metaspace_object(obj)) {
-      // New code must retain its references in the current SATB snapshot.
-      bs->enqueue(obj);
-    }
-  }
- public:
-  void do_oop(oop* p) override { work(p); }
-  void do_oop(narrowOop* p) override { work(p); }
-};
-
 extern "C" {
 // NO_TRANSITION - This method is called during startup, before anything else is initialized.
 EXPORT_FOR_SVM void svm_gc_parse_options(int actual_native_image_version, int argc, char *argv[], char *image_build_hosted_args, char *image_build_runtime_args,
     size_t max_heap_address_space_size, size_t heap_base_alignment, size_t null_regions_size, size_t metaspace_size, size_t image_heap_size,
     int compressed_reference_shift, bool is_containerized, jlong container_memory_limit_in_bytes, int container_active_processor_count, ShenandoahHeapOptions *result) {
   // verify invariants
-  int expected_native_image_version = 250602;
+  int expected_native_image_version = 250603;
   guarantee(actual_native_image_version >= expected_native_image_version, "incompatible GC version: the native-image tries to use a GC that is too new");
   guarantee(actual_native_image_version <= expected_native_image_version, "incompatible GC version: the native-image tries to use a GC that is too old");
 #ifdef SVM_COMPRESSED_REFERENCES
@@ -876,40 +855,40 @@ EXPORT_FOR_SVM void svm_gc_finish_heap_walk() {
   ShenandoahHeap::heap()->svm_finish_heap_walk();
 }
 
-// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread.
+// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread. This method may block on the StrongCodeRoots_lock temporarily.
 EXPORT_FOR_SVM void svm_gc_register_object_fields(nmethod* nm) {
   assert(IsolateThread::current()->has_status_java(), "unexpected thread state");
   assert(nm->state() == nmethod::state_code_constants_live, "must be");
 
-  ShenandoahCodeRegistrationClosure cl;
-  nm->oops_do_object_fields(&cl);
+  MutexLocker ml(StrongCodeRoots_lock, Mutex::_no_safepoint_check_flag);
+  ShenandoahHeap::heap()->register_object_fields(nm);
 }
 
-// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread.
+// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread. This method may block on the StrongCodeRoots_lock temporarily.
 EXPORT_FOR_SVM void svm_gc_register_code_constants(nmethod* nm) {
   assert(IsolateThread::current()->has_status_java(), "unexpected thread state");
   assert(nm->state() == nmethod::state_code_constants_live, "must be");
 
-  ShenandoahCodeRegistrationClosure cl;
-  nm->oops_do_code_constants(&cl);
+  MutexLocker ml(StrongCodeRoots_lock, Mutex::_no_safepoint_check_flag);
+  ShenandoahHeap::heap()->register_code_constants(nm);
 }
 
-// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread.
+// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread. This method may block on the StrongCodeRoots_lock temporarily.
 EXPORT_FOR_SVM void svm_gc_register_frame_metadata(nmethod* nm) {
   assert(IsolateThread::current()->has_status_java(), "unexpected thread state");
   assert(nm->state() == nmethod::state_code_constants_live, "must be");
 
-  ShenandoahCodeRegistrationClosure cl;
-  nm->oops_do_frame_metadata(&cl);
+  MutexLocker ml(StrongCodeRoots_lock, Mutex::_no_safepoint_check_flag);
+  ShenandoahHeap::heap()->register_frame_metadata(nm);
 }
 
-// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread.
+// NO_TRANSITION - Almost uninterruptible code that may be called from any Java thread. This method may block on the StrongCodeRoots_lock temporarily.
 EXPORT_FOR_SVM void svm_gc_register_deopt_metadata(nmethod* nm) {
   assert(IsolateThread::current()->has_status_java(), "unexpected thread state");
   assert(nm->state() == nmethod::state_code_constants_live, "must be");
 
-  ShenandoahCodeRegistrationClosure cl;
-  nm->oops_do_deopt_metadata(&cl);
+  MutexLocker ml(StrongCodeRoots_lock, Mutex::_no_safepoint_check_flag);
+  ShenandoahHeap::heap()->register_deopt_metadata(nm);
 }
 
 // NO_TRANSITION - Only called when printing diagnostics.
