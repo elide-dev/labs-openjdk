@@ -281,6 +281,10 @@ private:
 public:
   uint max_workers();
   void assert_gc_workers(uint nworker) NOT_DEBUG_RETURN;
+#ifdef SVM
+  // Creates the GC workers if they don't exist yet. Called by the control thread before every GC cycle.
+  void svm_ensure_workers_created();
+#endif // SVM
 
   WorkerThreads* workers() const;
   WorkerThreads* safepoint_workers() override;

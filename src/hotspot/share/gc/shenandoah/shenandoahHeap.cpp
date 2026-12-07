@@ -274,14 +274,30 @@ jint ShenandoahHeap::initialize() {
   _workers = new ShenandoahWorkerThreads("Shenandoah GC Threads", _max_workers);
   if (_workers == nullptr) {
     vm_exit_during_initialization("Failed necessary allocation.");
+#ifndef SVM
   } else {
     _workers->initialize_workers();
   }
+#else
+  } else if (AlwaysPreTouch) {
+    // Pre-touching the heap below runs on the workers.
+    _workers->initialize_workers();
+  }
+  // Otherwise, the workers are created before the first GC cycle (see svm_ensure_workers_created()),
+  // so that short-running isolates never start them. Creating (and, at exit, terminating) a worker
+  // per core dominated the startup time of small applications.
+#endif // !SVM
 
+#ifndef SVM
   if (ParallelGCThreads > 1) {
     _safepoint_workers = new ShenandoahWorkerThreads("Safepoint Cleanup Thread", ParallelGCThreads);
     _safepoint_workers->initialize_workers();
   }
+#else
+  // Nothing in SubstrateVM runs tasks on the safepoint workers: the safepoint operations that use them in
+  // HotSpot (heap inspection, parallel heap dumps, multi-threaded shared reference processing) do not exist
+  // here, and heap walks and heap dumps are done by SVM itself. So do not create them (null is supported).
+#endif // !SVM
 
   //
   // Reserve and commit memory for bitmap(s)
@@ -2830,6 +2846,13 @@ void ShenandoahHeap::finish_concurrent_roots() {
 void ShenandoahHeap::assert_gc_workers(uint nworkers) {
   assert(nworkers > 0 && nworkers <= max_workers(), "Sanity");
 
+#ifdef SVM
+  // The workers are created lazily (see svm_ensure_workers_created()). If some of them could not be
+  // created, the GC runs with all workers that exist instead of the requested number.
+  if (nworkers == _workers->created_workers()) {
+    return;
+  }
+#endif // SVM
   if (ShenandoahSafepoint::is_at_shenandoah_safepoint()) {
     // Use ParallelGCThreads inside safepoints
     assert(nworkers == ParallelGCThreads, "Use ParallelGCThreads (%u) within safepoint, not %u",
@@ -2841,6 +2864,36 @@ void ShenandoahHeap::assert_gc_workers(uint nworkers) {
   }
 }
 #endif
+
+#ifdef SVM
+class ShenandoahStartWorkersTask : public WorkerTask {
+public:
+  ShenandoahStartWorkersTask() : WorkerTask("Shenandoah Start Workers") {}
+  void work(uint worker_id) override {}
+};
+
+void ShenandoahHeap::svm_ensure_workers_created() {
+  // The control thread calls this before every GC cycle, while no GC is in progress, so that no STW pause of
+  // the GC has to create threads and that every worker attached (see ShenandoahBarrierSet::on_thread_attach())
+  // before the cycle changes the gc state. The control thread is not part of the SuspendibleThreadSet, so a
+  // non-GC safepoint (e.g., a heap dump) may be in progress; that is fine, because only the GC operations,
+  // which the control thread itself starts, change the gc state, and the new workers don't join the STS here.
+  const uint max = _workers->max_workers();
+  if (_workers->created_workers() == max) {
+    return;
+  }
+  const uint created = _workers->set_active_workers(max);
+  if (created == 0) {
+    vm_exit_out_of_memory(0, OOM_MALLOC_ERROR, "Shenandoah could not create any GC worker thread");
+  }
+  if (created < max) {
+    log_warning(gc)("Shenandoah created only %u of %u GC worker threads", created, max);
+  }
+  // Run an empty task on all workers: they attach before they take their first task.
+  ShenandoahStartWorkersTask task;
+  _workers->run_task(&task);
+}
+#endif // SVM
 
 ShenandoahVerifier* ShenandoahHeap::verifier() {
   guarantee(ShenandoahVerify, "Should be enabled");
