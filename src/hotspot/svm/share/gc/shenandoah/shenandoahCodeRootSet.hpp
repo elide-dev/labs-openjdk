@@ -44,9 +44,18 @@ class nmethod;
 // allows the GC to only process the nmethods that reference objects in the collection set when it
 // evacuates objects or updates references, instead of walking all nmethods.
 // This class is thread safe.
+//
+// Unlike G1CodeRootSet, the hash table is created on the first add(): every heap region has a code
+// root set, and a large heap has tens of thousands of regions, almost all of which are never
+// referenced from runtime-compiled code. Creating the tables eagerly cost one malloc'ed table,
+// one bucket array and one Mutex (with a strdup'ed name) per region at isolate startup.
 class ShenandoahCodeRootSet {
-  ShenandoahCodeRootSetHashTable* _table;
+  ShenandoahCodeRootSetHashTable* volatile _table;
   DEBUG_ONLY(mutable bool _is_iterating;)
+
+  // The table, or null if nothing was ever added.
+  ShenandoahCodeRootSetHashTable* table() const;
+  ShenandoahCodeRootSetHashTable* table_or_create();
 
  public:
   ShenandoahCodeRootSet();

@@ -237,48 +237,83 @@ uintx ShenandoahCodeRootSetHashTableConfig::get_hash(Value const& value, bool* i
   return ShenandoahCodeRootSetHashTable::get_hash(value);
 }
 
-size_t ShenandoahCodeRootSet::length() const { return _table->number_of_entries(); }
+ShenandoahCodeRootSetHashTable* ShenandoahCodeRootSet::table() const {
+  return Atomic::load_acquire(&_table);
+}
+
+ShenandoahCodeRootSetHashTable* ShenandoahCodeRootSet::table_or_create() {
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  if (table != nullptr) {
+    return table;
+  }
+  ShenandoahCodeRootSetHashTable* created = new ShenandoahCodeRootSetHashTable();
+  ShenandoahCodeRootSetHashTable* prev = Atomic::cmpxchg(&_table, (ShenandoahCodeRootSetHashTable*)nullptr, created);
+  if (prev != nullptr) {
+    // Another thread installed a table first.
+    delete created;
+    return prev;
+  }
+  return created;
+}
+
+size_t ShenandoahCodeRootSet::length() const {
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  return table == nullptr ? 0 : table->number_of_entries();
+}
 
 void ShenandoahCodeRootSet::add(nmethod* method) {
   if (!contains(method)) {
     assert(!_is_iterating, "must be");
-    _table->insert(method);
+    table_or_create()->insert(method);
   }
 }
 
 ShenandoahCodeRootSet::ShenandoahCodeRootSet() :
-  _table(new ShenandoahCodeRootSetHashTable())
+  _table(nullptr)
   DEBUG_ONLY(COMMA _is_iterating(false)) { }
 
 ShenandoahCodeRootSet::~ShenandoahCodeRootSet() {
-  delete _table;
+  delete table();
 }
 
 bool ShenandoahCodeRootSet::remove(nmethod* method) {
   assert(!_is_iterating, "should not mutate while iterating the table");
-  return _table->remove(method);
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  return table != nullptr && table->remove(method);
 }
 
 bool ShenandoahCodeRootSet::contains(nmethod* method) {
-  return _table->contains(method);
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  return table != nullptr && table->contains(method);
 }
 
 void ShenandoahCodeRootSet::clear() {
   assert(!_is_iterating, "should not mutate while iterating the table");
-  _table->clear();
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  if (table != nullptr) {
+    table->clear();
+  }
 }
 
 size_t ShenandoahCodeRootSet::mem_size() {
-  return sizeof(*this) + _table->mem_size();
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  return sizeof(*this) + (table == nullptr ? 0 : table->mem_size());
 }
 
 void ShenandoahCodeRootSet::reset_table_scanner() {
-  _table->reset_table_scanner();
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  if (table != nullptr) {
+    table->reset_table_scanner();
+  }
 }
 
 void ShenandoahCodeRootSet::nmethods_do(NMethodClosure* blk) const {
+  ShenandoahCodeRootSetHashTable* table = this->table();
+  if (table == nullptr) {
+    return;
+  }
   DEBUG_ONLY(_is_iterating = true;)
-  _table->iterate_at_safepoint(blk);
+  table->iterate_at_safepoint(blk);
   DEBUG_ONLY(_is_iterating = false;)
 }
 
