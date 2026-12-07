@@ -335,7 +335,7 @@ EXPORT_FOR_SVM ShenandoahInitState* svm_gc_create(IsolateThread *isolate_thread,
     shenandoah_init_state.tlab_top_offset = in_bytes(ShenandoahThreadLocalData::tlab_top_offset());
     shenandoah_init_state.tlab_end_offset = in_bytes(ShenandoahThreadLocalData::tlab_end_offset());
     shenandoah_init_state.card_table_shift = CardTable::card_shift();
-    shenandoah_init_state.log_of_heap_region_grain_bytes = 20;
+    shenandoah_init_state.log_of_heap_region_grain_bytes = (int)ShenandoahHeapRegion::region_size_bytes_shift();
     shenandoah_init_state.barrier_and_allocation_data_size = sizeof(GCThreadLocalData);
     shenandoah_init_state.java_thread_size = sizeof(JavaThread);
     shenandoah_init_state.vm_operation_data_size = sizeof(VM_OperationData);
