@@ -44,6 +44,7 @@
 #include "gc/shenandoah/shenandoahSharedVariables.hpp"
 #include "gc/shenandoah/shenandoahUnload.hpp"
 #include "memory/metaspace.hpp"
+#include "runtime/atomic.hpp"
 #include "services/memoryManager.hpp"
 #include "utilities/globalDefinitions.hpp"
 #include "utilities/stack.hpp"
@@ -281,6 +282,10 @@ private:
 public:
   uint max_workers();
   void assert_gc_workers(uint nworker) NOT_DEBUG_RETURN;
+#ifdef SVM
+  // Creates the GC workers if they don't exist yet. Called by the control thread before every GC cycle.
+  void svm_ensure_workers_created();
+#endif // SVM
 
   WorkerThreads* workers() const;
   WorkerThreads* safepoint_workers() override;
@@ -296,6 +301,24 @@ private:
   ShenandoahHeapRegion** _regions;
   uint8_t* _affiliations;       // Holds array of enum ShenandoahAffiliation, including FREE status in non-generational mode
 
+#ifdef SVM
+  // The region objects are constructed lazily ("materialized"), in index order: the regions
+  // [0, _materialized_regions) exist, the others are virgin regions: empty, uncommitted, FREE, never
+  // allocated in. A large heap has tens of thousands of regions, and constructing all of them (and
+  // writing the side tables that are indexed by region) dominated the startup time and the page faults
+  // of short-running isolates. get_region() materializes regions on demand; the free set accounts for
+  // virgin regions without materializing them; and all regions are materialized before the first GC
+  // cycle (see svm_ensure_workers_created()), so the GC itself only ever sees materialized regions.
+  volatile size_t _materialized_regions;
+  volatile int _materialize_lock;
+  char* _region_storage;
+  size_t _region_storage_stride;
+  double _region_empty_time;
+
+  void svm_materialize_regions_locked(size_t limit);
+  ShenandoahHeapRegion* svm_materialize_region(size_t region_idx) const;
+#endif // SVM
+
 public:
 
   inline HeapWord* base() const { return _heap_region.start(); }
@@ -308,6 +331,15 @@ public:
   inline size_t heap_region_index_containing(const void* addr) const;
 
   inline ShenandoahHeapRegion* get_region(size_t region_idx) const;
+
+#ifdef SVM
+  // The number of materialized regions, see _materialized_regions. Regions with a larger index are virgin.
+  inline size_t svm_materialized_regions() const { return Atomic::load_acquire(&_materialized_regions); }
+  inline bool svm_is_virgin_region(size_t region_idx) const { return region_idx >= svm_materialized_regions(); }
+  // The region if it is materialized, or null. Never materializes a region.
+  inline ShenandoahHeapRegion* svm_get_region_if_materialized(size_t region_idx) const;
+  void svm_materialize_all_regions();
+#endif // SVM
 
 #ifdef SVM
   void heap_region_iterate(ShenandoahHeapRegionClosure* blk, bool include_image_heap = false) const;

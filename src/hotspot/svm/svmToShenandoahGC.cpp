@@ -335,7 +335,7 @@ EXPORT_FOR_SVM ShenandoahInitState* svm_gc_create(IsolateThread *isolate_thread,
     shenandoah_init_state.tlab_top_offset = in_bytes(ShenandoahThreadLocalData::tlab_top_offset());
     shenandoah_init_state.tlab_end_offset = in_bytes(ShenandoahThreadLocalData::tlab_end_offset());
     shenandoah_init_state.card_table_shift = CardTable::card_shift();
-    shenandoah_init_state.log_of_heap_region_grain_bytes = 20;
+    shenandoah_init_state.log_of_heap_region_grain_bytes = (int)ShenandoahHeapRegion::region_size_bytes_shift();
     shenandoah_init_state.barrier_and_allocation_data_size = sizeof(GCThreadLocalData);
     shenandoah_init_state.java_thread_size = sizeof(JavaThread);
     shenandoah_init_state.vm_operation_data_size = sizeof(VM_OperationData);
@@ -803,7 +803,8 @@ EXPORT_FOR_SVM void svm_gc_wake_up_reference_pending_list_waiters() {
 static void fill_region_boundaries(ShenandoahHeap* sh, ShenandoahRegionBoundaries *region_boundaries) {
   int regions = sh->num_regions();
   for (int i = 0; i < regions; i++) {
-    ShenandoahHeapRegion *hr = sh->get_region(i);
+    // Virgin regions are empty (see ShenandoahHeap::_materialized_regions), don't materialize them.
+    ShenandoahHeapRegion *hr = sh->svm_get_region_if_materialized(i);
     ShenandoahRegionBoundaries& boundaries = region_boundaries[i];
 
     if (hr == nullptr || hr->is_humongous_continuation()) {
@@ -938,15 +939,26 @@ EXPORT_FOR_SVM void svm_gc_get_metaspace_statistics(MetaspaceStatistics *statist
 EXPORT_FOR_SVM bool svm_gc_get_region_info(int region_index, ShenandoahRegionInfo *region_info) {
   assert(IsolateThread::current()->has_status_java(), "unexpected thread state");
 
-  ShenandoahHeapRegion *region = ShenandoahHeap::heap()->get_region(region_index);
-  if (region_info != nullptr && region != nullptr) {
+  ShenandoahHeap* const heap = ShenandoahHeap::heap();
+  if (region_info == nullptr || region_index < 0 || (size_t)region_index >= heap->num_regions()) {
+    return false;
+  }
+  // Don't materialize a virgin region from diagnostic code (see ShenandoahHeap::_materialized_regions):
+  // describe it as the empty, uncommitted region it is.
+  ShenandoahHeapRegion *region = heap->svm_get_region_if_materialized(region_index);
+  if (region != nullptr) {
     region_info->bottom = (u_char*)region->bottom();
     region_info->end = (u_char*)region->end();
     region_info->top = (u_char*)region->top();
     region_info->region_type = region->state();
-    return true;
+  } else {
+    HeapWord* bottom = heap->base() + (size_t)region_index * ShenandoahHeapRegion::region_size_words();
+    region_info->bottom = (u_char*)bottom;
+    region_info->end = (u_char*)(bottom + ShenandoahHeapRegion::region_size_words());
+    region_info->top = (u_char*)bottom;
+    region_info->region_type = ShenandoahHeapRegion::virgin_region_state();
   }
-  return false;
+  return true;
 }
 
 // NO_TRANSITION - Can be called by any thread. This is racy by design.

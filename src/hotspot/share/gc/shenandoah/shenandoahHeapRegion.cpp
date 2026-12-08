@@ -63,12 +63,12 @@ size_t ShenandoahHeapRegion::RegionSizeWordsMask = 0;
 size_t ShenandoahHeapRegion::MaxTLABSizeBytes = 0;
 size_t ShenandoahHeapRegion::MaxTLABSizeWords = 0;
 
-ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed) :
+ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed, double empty_time) :
   _index(index),
   _bottom(start),
   _end(start + RegionSizeWords),
   _new_top(nullptr),
-  _empty_time(os::elapsedTime()),
+  _empty_time(empty_time),
   _top_before_promoted(nullptr),
   _state(committed ? _empty_committed : _empty_uncommitted),
   _top(start),
@@ -95,12 +95,12 @@ ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, bool c
 }
 
 #ifdef SVM
-ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state) :
+ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state, double empty_time) :
   _index(index),
   _bottom(start),
   _end(start + RegionSizeWords),
   _new_top(nullptr),
-  _empty_time(os::elapsedTime()),
+  _empty_time(empty_time),
   _top_before_promoted(nullptr),
   _top(top),
   _tlab_allocs(0),

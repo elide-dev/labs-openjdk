@@ -248,6 +248,8 @@ public:
   // Only used by ShenandoahMetaspace, which allocates humongous objects in empty metaspace regions.
   void make_metaspace_humongous_start();
   void make_metaspace_humongous_cont();
+  // The state of a region that is not materialized yet (see ShenandoahHeap::_materialized_regions).
+  static int virgin_region_state() { return _empty_uncommitted; }
 #endif // SVM
 
   // Primitive state predicates
@@ -380,9 +382,11 @@ private:
 #endif // SVM
 
 public:
-  ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed);
+  // empty_time is the current os::elapsedTime(). The caller reads the clock once for all regions
+  // instead of once per region: there are tens of thousands of regions in a large heap.
+  ShenandoahHeapRegion(HeapWord* start, size_t index, bool committed, double empty_time);
 #ifdef SVM
-  ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state);
+  ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWord* top, jbyte state, double empty_time);
 #endif // SVM
   static const size_t MIN_NUM_REGIONS = 10;
 

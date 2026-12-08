@@ -79,6 +79,9 @@
 #include "gc/shenandoah/shenandoahWorkGroup.hpp"
 #include "gc/shenandoah/shenandoahYoungGeneration.hpp"
 #include "memory/allocation.hpp"
+#ifdef SVM
+#include "memory/allocation.inline.hpp"
+#endif // SVM
 #include "memory/classLoaderMetaspace.hpp"
 #include "memory/memoryReserver.hpp"
 #include "memory/metaspaceUtils.hpp"
@@ -274,14 +277,30 @@ jint ShenandoahHeap::initialize() {
   _workers = new ShenandoahWorkerThreads("Shenandoah GC Threads", _max_workers);
   if (_workers == nullptr) {
     vm_exit_during_initialization("Failed necessary allocation.");
+#ifndef SVM
   } else {
     _workers->initialize_workers();
   }
+#else
+  } else if (AlwaysPreTouch) {
+    // Pre-touching the heap below runs on the workers.
+    _workers->initialize_workers();
+  }
+  // Otherwise, the workers are created before the first GC cycle (see svm_ensure_workers_created()),
+  // so that short-running isolates never start them. Creating (and, at exit, terminating) a worker
+  // per core dominated the startup time of small applications.
+#endif // !SVM
 
+#ifndef SVM
   if (ParallelGCThreads > 1) {
     _safepoint_workers = new ShenandoahWorkerThreads("Safepoint Cleanup Thread", ParallelGCThreads);
     _safepoint_workers->initialize_workers();
   }
+#else
+  // Nothing in SubstrateVM runs tasks on the safepoint workers: the safepoint operations that use them in
+  // HotSpot (heap inspection, parallel heap dumps, multi-threaded shared reference processing) do not exist
+  // here, and heap walks and heap dumps are done by SVM itself. So do not create them (null is supported).
+#endif // !SVM
 
   //
   // Reserve and commit memory for bitmap(s)
@@ -417,34 +436,52 @@ jint ShenandoahHeap::initialize() {
                                             cset_rs.size(), cset_rs.page_size());
   }
 
+#ifndef SVM
   _regions = NEW_C_HEAP_ARRAY(ShenandoahHeapRegion*, _num_regions, mtGC);
   _affiliations = NEW_C_HEAP_ARRAY(uint8_t, _num_regions, mtGC);
+#else
+  // Zero-filled memory that is only touched when it is written: the entries of virgin regions stay
+  // null and FREE (0) without being written (see _materialized_regions).
+  STATIC_ASSERT(ShenandoahAffiliation::FREE == 0);
+  _regions = MmapArrayAllocator<ShenandoahHeapRegion*>::allocate(_num_regions, mtGC);
+  _affiliations = MmapArrayAllocator<uint8_t>::allocate(_num_regions, mtGC);
+  _region_storage = region_storage.base();
+  _region_storage_stride = region_align;
+#endif // !SVM
 
   {
     ShenandoahHeapLocker locker(lock());
     _free_set = new ShenandoahFreeSet(this, _num_regions);
+    const double empty_time = os::elapsedTime();
+#ifdef SVM
+    _region_empty_time = empty_time;
+    // Construct the metaspace, image heap and initially committed regions now, the others on demand.
+    const size_t eager_regions = MAX2((size_t)(metaspace_regions + image_heap_regions), num_committed_regions);
+    for (size_t i = 0; i < eager_regions; i++) {
+#else
     for (size_t i = 0; i < _num_regions; i++) {
+#endif // SVM
       HeapWord* start = (HeapWord*)sh_rs.base() + ShenandoahHeapRegion::region_size_words() * i;
       bool is_committed = i < num_committed_regions;
       void* loc = region_storage.base() + i * region_align;
 
 #ifndef SVM
-      ShenandoahHeapRegion* r = new (loc) ShenandoahHeapRegion(start, i, is_committed);
+      ShenandoahHeapRegion* r = new (loc) ShenandoahHeapRegion(start, i, is_committed, empty_time);
 #else
       ShenandoahHeapRegion* r;
       if (i < (size_t)metaspace_regions) {
         // Metaspace regions start empty. ShenandoahMetaspace commits their memory when it allocates in them.
-        r = new (loc) ShenandoahHeapRegion(start, i, start, ShenandoahNIRegionType::Metaspace);
+        r = new (loc) ShenandoahHeapRegion(start, i, start, ShenandoahNIRegionType::Metaspace, empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(start), p2i(start + ShenandoahHeapRegion::region_size_words()));
       } else if (i < (size_t)(metaspace_regions + image_heap_regions)) {
         int image_heap_index = (int)i - metaspace_regions;
         HeapWord* top = start + (r->region_size_words() - (SVMIsolateData::_image_heap_region_free_spaces->int_at(image_heap_index) / HeapWordSize));
-        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_heap_index));
+        r = new (loc) ShenandoahHeapRegion(start, i, top, SVMIsolateData::_image_heap_region_types->byte_at(image_heap_index), empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(top), p2i(start + ShenandoahHeapRegion::region_size_words()));
       } else {
-        r = new (loc) ShenandoahHeapRegion(start, i, is_committed);
+        r = new (loc) ShenandoahHeapRegion(start, i, is_committed, empty_time);
         log_trace(gc)("Initializing region %d: (%s) [" PTR_FORMAT ", " PTR_FORMAT ", " PTR_FORMAT "]",
                       (int)i, ShenandoahHeapRegion::region_state_to_string(r->state()), p2i(start), p2i(start), p2i(start + ShenandoahHeapRegion::region_size_words()));
       }
@@ -457,6 +494,9 @@ jint ShenandoahHeap::initialize() {
 
       _affiliations[i] = ShenandoahAffiliation::FREE;
     }
+#ifdef SVM
+    Atomic::release_store(&_materialized_regions, eager_regions);
+#endif // SVM
 
     size_t young_cset_regions, old_cset_regions;
 
@@ -490,10 +530,20 @@ jint ShenandoahHeap::initialize() {
   //
 
   _liveness_cache = NEW_C_HEAP_ARRAY(ShenandoahLiveData*, _max_workers, mtGC);
+#ifndef SVM
   for (uint worker = 0; worker < _max_workers; worker++) {
     _liveness_cache[worker] = NEW_C_HEAP_ARRAY(ShenandoahLiveData, _num_regions, mtGC);
     Copy::fill_to_bytes(_liveness_cache[worker], _num_regions * sizeof(ShenandoahLiveData));
   }
+#else
+  {
+    // Zero-filled memory that is only touched when a worker marks objects in a region.
+    ShenandoahLiveData* const caches = MmapArrayAllocator<ShenandoahLiveData>::allocate(_max_workers * _num_regions, mtGC);
+    for (uint worker = 0; worker < _max_workers; worker++) {
+      _liveness_cache[worker] = caches + worker * _num_regions;
+    }
+  }
+#endif // !SVM
 
   // There should probably be Shenandoah-specific options for these,
   // just as there are G1-specific options.
@@ -588,6 +638,13 @@ ShenandoahHeap::ShenandoahHeap(ShenandoahCollectorPolicy* policy) :
   _num_regions(0),
   _regions(nullptr),
   _affiliations(nullptr),
+#ifdef SVM
+  _materialized_regions(0),
+  _materialize_lock(0),
+  _region_storage(nullptr),
+  _region_storage_stride(0),
+  _region_empty_time(0),
+#endif // SVM
   _gc_state_changed(false),
   _gc_no_progress_count(0),
   _cancel_requested_time(0),
@@ -2829,6 +2886,13 @@ void ShenandoahHeap::finish_concurrent_roots() {
 void ShenandoahHeap::assert_gc_workers(uint nworkers) {
   assert(nworkers > 0 && nworkers <= max_workers(), "Sanity");
 
+#ifdef SVM
+  // The workers are created lazily (see svm_ensure_workers_created()). If some of them could not be
+  // created, the GC runs with all workers that exist instead of the requested number.
+  if (nworkers == _workers->created_workers()) {
+    return;
+  }
+#endif // SVM
   if (ShenandoahSafepoint::is_at_shenandoah_safepoint()) {
     // Use ParallelGCThreads inside safepoints
     assert(nworkers == ParallelGCThreads, "Use ParallelGCThreads (%u) within safepoint, not %u",
@@ -2840,6 +2904,94 @@ void ShenandoahHeap::assert_gc_workers(uint nworkers) {
   }
 }
 #endif
+
+#ifdef SVM
+// A spin lock for the rare and short materialization of regions. It must work on any thread, with or without
+// other locks held and at safepoints, so it doesn't use a Mutex (and Thread::SpinAcquire() is not built for SVM).
+class ShenandoahMaterializeLocker : public StackObj {
+  volatile int* const _lock;
+public:
+  explicit ShenandoahMaterializeLocker(volatile int* lock) : _lock(lock) {
+    while (Atomic::cmpxchg(_lock, 0, 1) != 0) {
+      while (Atomic::load(_lock) != 0) {
+        os::naked_yield();
+      }
+    }
+  }
+  ~ShenandoahMaterializeLocker() {
+    Atomic::release_store(_lock, 0);
+  }
+};
+
+ShenandoahHeapRegion* ShenandoahHeap::svm_materialize_region(size_t region_idx) const {
+  assert(region_idx < _num_regions, "out of bounds");
+  // Materialize a batch of regions at once, at least a page of region objects.
+  const size_t batch = MAX2((size_t)64, os::vm_page_size() / _region_storage_stride);
+  ShenandoahHeap* const heap = const_cast<ShenandoahHeap*>(this);
+  {
+    ShenandoahMaterializeLocker locker(&heap->_materialize_lock);
+    heap->svm_materialize_regions_locked(MIN2(_num_regions, align_up(region_idx + 1, batch)));
+  }
+  return _regions[region_idx];
+}
+
+void ShenandoahHeap::svm_materialize_all_regions() {
+  if (svm_materialized_regions() == _num_regions) {
+    return;
+  }
+  ShenandoahMaterializeLocker locker(&_materialize_lock);
+  svm_materialize_regions_locked(_num_regions);
+}
+
+void ShenandoahHeap::svm_materialize_regions_locked(size_t limit) {
+  // Virgin regions are not committed (the eagerly constructed regions cover the initial heap), not in
+  // the collection set and FREE (the zero-filled _affiliations).
+  const size_t first = Atomic::load(&_materialized_regions);
+  for (size_t i = first; i < limit; i++) {
+    HeapWord* start = (HeapWord*)base() + ShenandoahHeapRegion::region_size_words() * i;
+    ShenandoahHeapRegion* r = new (_region_storage + i * _region_storage_stride) ShenandoahHeapRegion(start, i, false, _region_empty_time);
+    assert(is_aligned(r, SHENANDOAH_CACHE_LINE_SIZE), "Sanity");
+    assert(!collection_set()->is_in(i), "New region should not be in collection set");
+    assert(_affiliations[i] == ShenandoahAffiliation::FREE, "virgin regions are free");
+    _marking_context->initialize_top_at_mark_start(r);
+    _regions[i] = r;
+  }
+  if (limit > first) {
+    log_debug(gc, region)("Materialized regions [%zu, %zu)", first, limit);
+    Atomic::release_store(&_materialized_regions, limit);
+  }
+}
+
+class ShenandoahStartWorkersTask : public WorkerTask {
+public:
+  ShenandoahStartWorkersTask() : WorkerTask("Shenandoah Start Workers") {}
+  void work(uint worker_id) override {}
+};
+
+void ShenandoahHeap::svm_ensure_workers_created() {
+  // The control thread calls this before every GC cycle, while no GC is in progress, so that no STW pause of
+  // the GC has to create threads and that every worker attached (see ShenandoahBarrierSet::on_thread_attach())
+  // before the cycle changes the gc state. The control thread is not part of the SuspendibleThreadSet, so a
+  // non-GC safepoint (e.g., a heap dump) may be in progress; that is fine, because only the GC operations,
+  // which the control thread itself starts, change the gc state, and the new workers don't join the STS here.
+  // The GC only works with materialized regions.
+  svm_materialize_all_regions();
+  const uint max = _workers->max_workers();
+  if (_workers->created_workers() == max) {
+    return;
+  }
+  const uint created = _workers->set_active_workers(max);
+  if (created == 0) {
+    vm_exit_out_of_memory(0, OOM_MALLOC_ERROR, "Shenandoah could not create any GC worker thread");
+  }
+  if (created < max) {
+    log_warning(gc)("Shenandoah created only %u of %u GC worker threads", created, max);
+  }
+  // Run an empty task on all workers: they attach before they take their first task.
+  ShenandoahStartWorkersTask task;
+  _workers->run_task(&task);
+}
+#endif // SVM
 
 ShenandoahVerifier* ShenandoahHeap::verifier() {
   guarantee(ShenandoahVerify, "Should be enabled");

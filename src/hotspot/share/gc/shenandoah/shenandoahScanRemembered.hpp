@@ -177,6 +177,9 @@
 #include "gc/shenandoah/shenandoahCardTable.hpp"
 #include "gc/shenandoah/shenandoahNumberSeq.hpp"
 #include "gc/shenandoah/shenandoahTaskqueue.hpp"
+#ifdef SVM
+#include "memory/allocation.inline.hpp"
+#endif // SVM
 #include "memory/iterator.hpp"
 #include "utilities/globalDefinitions.hpp"
 
@@ -408,14 +411,25 @@ public:
   ShenandoahCardCluster(ShenandoahDirectCardMarkRememberedSet* rs) {
     _rs = rs;
     _end_of_heap = ShenandoahHeap::heap()->end();
+#ifndef SVM
     _object_starts = NEW_C_HEAP_ARRAY(crossing_info, rs->total_cards() + 1, mtGC); // the +1 is to account for card table guarding entry
     for (size_t i = 0; i < rs->total_cards(); i++) {
       _object_starts[i].short_word = 0;
     }
+#else
+    // One entry per card of the whole maximum heap: zero-fill it with untouched memory instead of writing it.
+    // Writing the zeros faulted in about 2 bytes per 512 bytes of maximum heap at isolate startup (90 MB for a
+    // 23 GB heap). The entries of a card are only written once objects are registered in it.
+    _object_starts = MmapArrayAllocator<crossing_info>::allocate(rs->total_cards() + 1, mtGC); // the +1 is to account for card table guarding entry
+#endif // !SVM
   }
 
   ~ShenandoahCardCluster() {
+#ifndef SVM
     FREE_C_HEAP_ARRAY(crossing_info, _object_starts);
+#else
+    MmapArrayAllocator<crossing_info>::free(_object_starts, _rs->total_cards() + 1);
+#endif // !SVM
     _object_starts = nullptr;
   }
 

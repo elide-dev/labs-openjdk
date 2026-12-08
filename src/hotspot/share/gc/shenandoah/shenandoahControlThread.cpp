@@ -139,6 +139,10 @@ void ShenandoahControlThread::run_service() {
       // GC is starting, bump the internal ID
       update_gc_id();
 
+#ifdef SVM
+      heap->svm_ensure_workers_created();
+#endif // SVM
+
       GCIdMark gc_id_mark;
 
       heuristics->cancel_trigger_request();

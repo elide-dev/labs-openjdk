@@ -251,6 +251,10 @@ void ShenandoahGenerationalControlThread::run_gc_cycle(const ShenandoahGCRequest
     _heap->soft_ref_policy()->set_should_clear_all_soft_refs(true);
   }
 
+#ifdef SVM
+  _heap->svm_ensure_workers_created();
+#endif // SVM
+
   // GC is starting, bump the internal ID
   update_gc_id();
 

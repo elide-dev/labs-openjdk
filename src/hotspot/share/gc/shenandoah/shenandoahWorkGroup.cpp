@@ -68,6 +68,13 @@ ShenandoahPushWorkerScope::ShenandoahPushWorkerScope(WorkerThreads* workers, uin
 ShenandoahPushWorkerScope::~ShenandoahPushWorkerScope() {
   assert(_workers->active_workers() == _n_workers,
     "Active workers can not be changed within this scope");
+#ifdef SVM
+  // No worker existed when the scope was entered (the workers are created lazily, see
+  // ShenandoahHeap::svm_ensure_workers_created()). Zero active workers can't be restored.
+  if (_old_workers == 0) {
+    return;
+  }
+#endif // SVM
   // Restore old worker value
   uint nworkers = _workers->set_active_workers(_old_workers);
   assert(nworkers == _old_workers, "Must be able to restore");
