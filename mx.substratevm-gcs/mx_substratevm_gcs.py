@@ -281,6 +281,11 @@ class _TargetBuildConfig:
                 self.shared_library_linker_flags = ['-dynamiclib', '-compatibility_version', '1.0.0', '-current_version', '1.0.0', '-mmacosx-version-min=11.00.00', '-Wl,-rpath,@loader_path/.', '-Wl,-rpath,@loader_path/..']
             else:
                 self.defines += ['-DLINUX']
+                if self.arch_suffix == 'amd64':
+                    # Mark the objects as compatible with CET shadow stacks (GNU property SHSTK). Native Image
+                    # -H:CFI=HW images require it from every linked object (elide-dev/graal#337). linux_x86_64.S
+                    # emits the note itself when __CET__ is defined.
+                    self.compiler_flags += ['-fcf-protection=return']
                 if target.libc == 'musl':
                     self.defines += ['-DMUSL_LIBC']
                 self.shared_library_linker_flags = ['-shared', '-Wl,-z,noexecstack']
