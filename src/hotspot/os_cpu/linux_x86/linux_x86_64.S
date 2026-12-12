@@ -366,3 +366,21 @@ acl_CopyLeft:
         addq     $4,%rdx
         jg       4b
         ret
+
+#if defined(SVM) && defined(__CET__) && (__CET__ & 2)
+        # SVM: mark this file as compatible with CET shadow stacks, like the
+        # compiled sources (-fcf-protection=return). Every function above
+        # returns to its caller with ret. The linker drops the property from
+        # the whole library if one object lacks it (elide-dev/graal#337).
+        .pushsection .note.gnu.property, "a"
+        .p2align 3
+        .long 4                 # name size
+        .long 16                # descriptor size
+        .long 5                 # NT_GNU_PROPERTY_TYPE_0
+        .asciz "GNU"
+        .long 0xc0000002        # GNU_PROPERTY_X86_FEATURE_1_AND
+        .long 4                 # property size
+        .long 2                 # GNU_PROPERTY_X86_FEATURE_1_SHSTK
+        .p2align 3
+        .popsection
+#endif
