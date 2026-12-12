@@ -31,6 +31,7 @@
 #include "gc/shenandoah/shenandoahLock.hpp"
 #include "gc/shenandoah/shenandoahMarkingContext.hpp"
 #include "memory/allocation.hpp"
+#include "runtime/atomic.hpp"
 
 namespace svm_gc {
 
@@ -66,6 +67,10 @@ private:
 
   // Bytes reserved within this generation to hold evacuated objects from the collection set
   size_t _evacuation_reserve;
+
+  // Read by mutators, written by the control thread. This records the id of the last gc cycle
+  // that collected this generation (from upstream JDK-8394388).
+  volatile size_t _completed_gc_id;
 
 protected:
   // Usage
@@ -108,6 +113,14 @@ private:
                        uint max_workers,
                        size_t max_capacity);
   ~ShenandoahGeneration();
+
+  void update_completed_gc_id(size_t gc_id) {
+    Atomic::store(&_completed_gc_id, gc_id);
+  }
+
+  size_t completed_gc_id() const {
+    return Atomic::load(&_completed_gc_id);
+  }
 
   bool is_young() const  { return _type == YOUNG; }
   bool is_old() const    { return _type == OLD; }

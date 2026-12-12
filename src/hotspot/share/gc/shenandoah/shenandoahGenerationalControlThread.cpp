@@ -557,6 +557,7 @@ void ShenandoahGenerationalControlThread::service_concurrent_cycle(ShenandoahGen
     // Cycle is complete
     _heap->notify_gc_progress();
     generation->record_success_concurrent(gc.abbreviated());
+    generation->update_completed_gc_id(get_gc_id());
   } else {
     assert(_heap->cancelled_gc(), "Must have been cancelled");
     check_cancellation_or_degen(gc.degen_point());
@@ -625,6 +626,7 @@ void ShenandoahGenerationalControlThread::service_stw_full_cycle(GCCause::Cause 
   ShenandoahFullGC gc;
   gc.collect(cause);
   _degen_point = ShenandoahGC::_degenerated_unset;
+  _heap->global_generation()->update_completed_gc_id(get_gc_id());
 }
 
 void ShenandoahGenerationalControlThread::service_stw_degenerated_cycle(const ShenandoahGCRequest& request) {
@@ -635,6 +637,7 @@ void ShenandoahGenerationalControlThread::service_stw_degenerated_cycle(const Sh
   ShenandoahDegenGC gc(_degen_point, request.generation);
   gc.collect(request.cause);
   _degen_point = ShenandoahGC::_degenerated_unset;
+  request.generation->update_completed_gc_id(get_gc_id());
 
   assert(_heap->young_generation()->task_queues()->is_empty(), "Unexpected young generation marking tasks");
   if (request.generation->is_global()) {
@@ -756,23 +759,27 @@ void ShenandoahGenerationalControlThread::handle_requested_gc(GCCause::Cause cau
   }
 #endif // SVM
 
-  // Make sure we have at least one complete GC cycle before unblocking
-  // from the explicit GC request.
+  // Make sure we have at least one complete global GC cycle that started after
+  // the request before unblocking from the explicit GC request.
   //
   // This is especially important for weak references cleanup and/or native
   // resources (e.g. DirectByteBuffers) machinery: when explicit GC request
   // comes very late in the already running cycle, it would miss lots of new
   // opportunities for cleanup that were made available before the caller
   // requested the GC.
-
+  //
+  // Waiting for the GC id to advance is not enough: the id advances at the start of
+  // every cycle, young cycles included. The control thread may have already picked
+  // a young cycle that bumps the id after this request, and a young cycle can not
+  // reclaim old objects. So we wait until the global generation completes a cycle
+  // with a newer id, as upstream does since JDK-8394388 (elide-dev/graal#315).
+  ShenandoahGeneration* const global = ShenandoahHeap::heap()->global_generation();
   MonitorLocker ml(&_gc_waiters_lock);
-  size_t current_gc_id = get_gc_id();
-  const size_t required_gc_id = current_gc_id + 1;
-  while (current_gc_id < required_gc_id && !should_terminate()) {
+  const size_t entry_gc_id = get_gc_id();
+  while (global->completed_gc_id() <= entry_gc_id && !should_terminate()) {
     // Make requests to run a global cycle until at least one is completed
-    notify_control_thread(cause, ShenandoahHeap::heap()->global_generation());
+    notify_control_thread(cause, global);
     ml.wait();
-    current_gc_id = get_gc_id();
   }
 }
 
