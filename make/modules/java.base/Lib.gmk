@@ -73,6 +73,7 @@ TARGETS += $(BUILD_LIBNET)
 
 $(eval $(call SetupJdkLibrary, BUILD_LIBNIO, \
     NAME := nio, \
+    EXTRA_SRC := $(if $(filter true,$(COSMO_STATIC_LIBS)), $(TOPDIR)/src/java.base/cosmo/native/libnio), \
     OPTIMIZATION := HIGH, \
     EXTRA_HEADER_DIRS := \
         libnio/ch \

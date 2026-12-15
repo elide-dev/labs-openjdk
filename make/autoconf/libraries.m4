@@ -81,6 +81,26 @@ AC_DEFUN_ONCE([LIB_DETERMINE_DEPENDENCIES],
     NEEDS_LIB_ALSA=false
   fi
 
+  # The Cosmopolitan toolchain targets the Native Image static libraries
+  # only. They have no java.desktop dependency, even on Linux.
+  COSMO_STATIC_LIBS=false
+  if test "x$OPENJDK_TARGET_OS" = xlinux && test "x$ENABLE_HEADLESS_ONLY" = xtrue; then
+    AC_MSG_CHECKING([whether the target compiler uses Cosmopolitan libc])
+    AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#ifndef __COSMOPOLITAN__
+#error not a Cosmopolitan toolchain
+#endif
+    ]], [[]])], [COSMO_STATIC_LIBS=true])
+    AC_MSG_RESULT([$COSMO_STATIC_LIBS])
+    if test "x$COSMO_STATIC_LIBS" = xtrue; then
+      NEEDS_LIB_FONTCONFIG=false
+      NEEDS_LIB_CUPS=false
+      NEEDS_LIB_ALSA=false
+      NEEDS_LIB_FREETYPE=false
+    fi
+  fi
+  AC_SUBST(COSMO_STATIC_LIBS)
+
   # Check if ffi is needed
   if HOTSPOT_CHECK_JVM_VARIANT(zero) || test "x$ENABLE_FALLBACK_LINKER" = "xtrue"; then
     NEEDS_LIB_FFI=true
