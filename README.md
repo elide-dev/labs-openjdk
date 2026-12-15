@@ -27,6 +27,24 @@ The static library used by native-image depends on whether compressed references
 - `libg1gc-cr.a` or `g1gc-cr.lib`: used if references are compressed
 - `libg1gc-ur.a` or `g1gc-ur.lib`: used if references are uncompressed
 
+### Building Shenandoah for Cosmopolitan
+
+On Linux AMD64, install the Cosmopolitan 5.1 add-on for Elide toolchain 2026.12.3.
+Set `ELIDE_TOOLCHAIN_HOME` to the toolchain directory and `COSMO_STATIC_JDK_LIBS` to the directory containing the matching static JDK libraries.
+The Cosmopolitan build uses the stack protector supplied by _libjava.a_.
+
+Run the following command from the repository root.
+
+```shell
+export PATH="$ELIDE_TOOLCHAIN_HOME/libexec/cosmocc/bin:$PATH"
+SVM_GC_TARGETS='build_genshen_product_cr_a build_genshen_product_ur_a' \
+  mx build --build-logs=silent --dependencies=SVM_SHENANDOAHGC
+```
+
+The `SVM_SHENANDOAHGC` distribution includes _linux-amd64/libshenandoahgc-cosmo-cr.a_ for compressed references and _linux-amd64/libshenandoahgc-cosmo-ur.a_ for uncompressed references.
+The Cosmopolitan target supports static Shenandoah libraries only.
+Leave `COSMO_STATIC_JDK_LIBS` unset to build for the standard targets alone.
+
 ## Repository Structure
 
 The repository structure mostly matches OpenJDK.

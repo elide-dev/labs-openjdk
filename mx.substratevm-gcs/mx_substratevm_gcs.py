@@ -26,6 +26,7 @@
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import mx
 import mx_gate
@@ -126,6 +127,24 @@ def _reachability_analysis_enabled():
 
 
 def mx_register_dynamic_suite_constituents(register_project, register_distribution):
+    if mx.get_env('COSMO_STATIC_JDK_LIBS') and mx.suite('substratevm', fatalIfMissing=False) is None:
+        # A Graal build registers this toolchain in substratevm. Standalone GC builds
+        # use the same compiler from the Elide toolchain's Cosmopolitan add-on.
+        if os_arch_couplet != 'linux_amd64':
+            mx.abort('The Cosmopolitan Shenandoah build requires Linux AMD64.')
+        for tool in ('x86_64-unknown-cosmo-cc', 'x86_64-unknown-cosmo-c++', 'x86_64-linux-cosmo-ar'):
+            if not shutil.which(tool):
+                mx.abort(f'Missing Cosmopolitan toolchain executable on PATH: {tool}')
+        toolchain = """include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
+CC=x86_64-unknown-cosmo-cc
+CXX=x86_64-unknown-cosmo-c++
+AR=x86_64-linux-cosmo-ar
+LDFLAGS=
+"""
+        layout = {'toolchain.ninja': {'source_type': 'string', 'value': toolchain}}
+        register_distribution(mx.LayoutDirDistribution(suite, 'COSMO_NINJA_TOOLCHAIN', ['mx:GCC_NINJA_TOOLCHAIN'], layout, None, True, None,
+                                                       native_toolchain={'kind': 'ninja', 'compiler': 'gcc', 'target': {'libc': 'cosmo'}}))
+
     if os_arch_couplet == 'linux_amd64' and mx.suite("sdk", fatalIfMissing=False) is None:
         # graal/sdk is not available, use a replacement for sdk:MUSL_NINJA_TOOLCHAIN
         mx.log("Registering replacement MUSL_NINJA_TOOLCHAIN")
@@ -194,6 +213,11 @@ class _TargetBuildConfig:
         if self.reachability_analysis and self.platform not in ('bsd', 'linux'):
             mx.abort(f'{REACHABILITY_ANALYSIS_ENV} is only supported on Linux and Darwin')
         self.arch_suffix = self._arch_suffix(target)
+        self.cosmo = target.libc == 'cosmo'
+        if self.cosmo:
+            if self.platform != 'linux' or self.arch_suffix != 'amd64' or self.reachability_analysis:
+                mx.abort('Cosmopolitan supports only Linux AMD64 static Shenandoah builds.')
+            self.TARGET_FILE_FORMATS = ('a',)
         self.arch_cpu = 'x86' if self.arch_suffix == 'amd64' else 'aarch64'
         self.os_cpu = f'{self.platform}_{self.arch_cpu}'
         self.defines = [
@@ -266,7 +290,8 @@ class _TargetBuildConfig:
                 self.compiler_flags_by_format['so'] += ['-ffunction-sections', '-fdata-sections']
             self.excluded_platforms = [p for p in ('bsd', 'linux', 'windows') if p != self.platform]
             self.platform_includes = ['os/posix', 'os/posix/include', 'mocks/os/posix']
-            self.compiler_flags = ['-Wno-format-zero-length', '-fPIC', '-fno-rtti', '-fno-exceptions', '-fno-strict-aliasing', '-fno-omit-frame-pointer', '-fstack-protector', '-std=c++14']
+            self.compiler_flags = ['-Wno-format-zero-length', '-fPIC', '-fno-rtti', '-fno-exceptions', '-fno-strict-aliasing',
+                                   '-fno-omit-frame-pointer', '-fstack-protector', '-std=c++17' if self.cosmo else '-std=c++14']
 
             self.debug_level_compiler_flags = {
                 'product': ['-O3'],
@@ -286,6 +311,10 @@ class _TargetBuildConfig:
                     # -H:CFI=HW images require it from every linked object (elide-dev/graal#337). linux_x86_64.S
                     # emits the note itself when __CET__ is defined.
                     self.compiler_flags += ['-fcf-protection=return']
+                if self.cosmo:
+                    # Cosmo uses %fs:0x28 for the pthread pointer. Use the global
+                    # guard and fail-fast handler supplied by Cosmo's libjava.a.
+                    self.compiler_flags += ['-mstack-protector-guard=global']
                 if target.libc == 'musl':
                     self.defines += ['-DMUSL_LIBC']
                 self.shared_library_linker_flags = ['-shared', '-Wl,-z,noexecstack']
@@ -441,15 +470,21 @@ class HotspotNativeProject(mx_native.NinjaProject):
     def __init__(self, suite, name, deps, workingSets, subDir, **kwargs):
         d = os.path.join(suite.dir, subDir, name)
         srcDirs = [d]
+        if os_arch_couplet == 'linux_amd64' and mx.get_env('COSMO_STATIC_JDK_LIBS'):
+            targets = mx.get_env('SVM_GC_TARGETS', '').split()
+            if _reachability_analysis_enabled() or any(target.startswith('build_g1') or target.endswith('_so') for target in targets):
+                mx.abort('COSMO_STATIC_JDK_LIBS enables only static Shenandoah targets for Cosmopolitan.')
+            kwargs.setdefault('always_build_targets', []).append('linux-amd64-cosmo')
         kwargs.setdefault('max_jobs', mx.AbstractNativeBuildTask.default_parallelism)
         super(HotspotNativeProject, self).__init__(suite, name, subDir, srcDirs, deps, workingSets, d, **kwargs)
 
     toolchain_kind = 'ninja'
 
-    def get_results(self):
+    def get_results(self, cosmo=False):
         subst_engine = mx_subst.as_engine(mx_subst.results_substitutions)
         for r in self.results:
-            yield subst_engine.substitute(r, dependency=self)
+            if not cosmo or r.startswith('<staticlib:shenandoahgc-'):
+                yield subst_engine.substitute(r, dependency=self)
 
     def generate_manifest_for_task(self, task, output_dir, filename):
         with mx_native.NinjaManifestGenerator(self, output_dir, filename, toolchain=task.toolchain) as gen:
@@ -464,6 +499,8 @@ class HotspotNativeProject(mx_native.NinjaProject):
 
             all_gc_targets = []
             for gc in GCS:
+                if config.cosmo and gc.name != 'genshen':
+                    continue
                 cpp_sources = config.source_files(self.dir, '.cpp', gc)
                 asm_sources = config.source_files(self.dir, '.S', gc)
 
@@ -499,21 +536,26 @@ class HotspotNativeProject(mx_native.NinjaProject):
                 targets = targets_str.split()
             else:
                 targets = list(REACHABILITY_ANALYSIS_TARGETS if _reachability_analysis_enabled() else PRODUCT_STATIC_TARGETS)
+                if config.cosmo:
+                    targets = [target for target in targets if target.startswith('build_genshen_')]
             gen.n.default(targets)
 
     def _archivable_results(self, target_arch, use_relpath, single):
         assert not single
         archive_dir = os.path.join(self.out_dir, target_arch)
 
+        cosmo = os.path.basename(target_arch) == 'cosmo'
         targets = set(mx.get_env('SVM_GC_TARGETS', '').split())
         if not targets:
-            for r in self.get_results():
+            for r in self.get_results(cosmo):
                 yield self._archivable_result(use_relpath, archive_dir, r)
             return
 
         build_all = 'build_all' in targets
         subst_engine = mx_subst.as_engine(mx_subst.results_substitutions)
         for gc in GCS:
+            if cosmo and gc.name != 'genshen':
+                continue
             for debug_level in _TargetBuildConfig.DEBUG_LEVELS:
                 for reference_mode, _ in _TargetBuildConfig.REFERENCE_MODES:
                     if (build_all
@@ -540,7 +582,7 @@ class HotspotNativeBuildTask(mx_native.NinjaBuildTask):
             manifest_has_reachability_analysis = False
         if manifest_has_reachability_analysis != _reachability_analysis_enabled():
             return None
-        return mx.TimeStampFile.newest(os.path.join(self.out_dir, r) for r in self.subject.get_results())
+        return mx.TimeStampFile.newest(os.path.join(self.out_dir, r) for r in self.subject.get_results(self.toolchain.spec.target.libc == 'cosmo'))
 
 
 def gate_body(args, tasks):

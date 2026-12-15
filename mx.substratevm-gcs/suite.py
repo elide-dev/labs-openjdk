@@ -70,7 +70,7 @@ suite = {
                 "<staticlib:shenandoahgc-ur>",
             ],
             "multitarget": {
-                "libc": ["default", "glibc", "musl"],
+                "libc": ["default", "glibc", "musl", "cosmo"],
             },
             "os_arch": {
                 "linux": {
@@ -242,6 +242,18 @@ suite = {
                                 "source_type": "dependency",
                                 "dependency": "hotspot",
                                 "path": "<os>-<arch>/glibc/<staticlib:shenandoahgc-ur>",
+                                "optional": True,
+                            },
+                            "<os>-<arch>/<staticlib:shenandoahgc-cosmo-cr>": {
+                                "source_type": "dependency",
+                                "dependency": "hotspot",
+                                "path": "<os>-<arch>/cosmo/<staticlib:shenandoahgc-cr>",
+                                "optional": True,
+                            },
+                            "<os>-<arch>/<staticlib:shenandoahgc-cosmo-ur>": {
+                                "source_type": "dependency",
+                                "dependency": "hotspot",
+                                "path": "<os>-<arch>/cosmo/<staticlib:shenandoahgc-ur>",
                                 "optional": True,
                             },
                             "<os>-<arch>/<staticlib:shenandoahgc-musl-cr>": {

@@ -434,6 +434,9 @@ static int util_posix_fallocate(int fd, off_t offset, off_t len) {
     return ftruncate(fd, len);
   }
   return -1;
+#elif defined(__COSMOPOLITAN__)
+  // Cosmo has no posix_fallocate. Do not map a heap file without backing storage.
+  return ENOTSUP;
 #else
   return posix_fallocate(fd, offset, len);
 #endif
@@ -1338,7 +1341,7 @@ void os::Posix::init(void) {
   // Check for pthread_condattr_setclock support.
 
   // libpthread is already loaded.
-#if defined(SVM) && defined(MUSL_LIBC)
+#if defined(SVM) && (defined(MUSL_LIBC) || defined(__COSMOPOLITAN__))
   int (*condattr_setclock_func)(pthread_condattr_t*, clockid_t) = &::pthread_condattr_setclock;
 #else
   int (*condattr_setclock_func)(pthread_condattr_t*, clockid_t) =

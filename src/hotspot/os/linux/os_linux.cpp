@@ -115,7 +115,9 @@
 # include <stdint.h>
 # include <inttypes.h>
 # include <sys/ioctl.h>
+#ifndef __COSMOPOLITAN__
 # include <linux/elf-em.h>
+#endif
 # include <sys/prctl.h>
 #ifdef __GLIBC__
 # include <malloc.h>
@@ -540,7 +542,11 @@ bool os::Linux::get_tick_information(CPUPerfTicks* pticks, int which_logical_cpu
 // Returns the kernel thread id of the currently running thread. Kernel
 // thread id is used to access /proc.
 pid_t os::Linux::gettid() {
+#ifdef __COSMOPOLITAN__
+  long rslt = ::gettid();
+#else
   long rslt = syscall(SYS_gettid);
+#endif
   assert(rslt != -1, "must be."); // old linuxthreads implementation?
   return (pid_t)rslt;
 }
@@ -3173,7 +3179,7 @@ void os::pd_commit_memory_or_exit(char* addr, size_t size, bool exec,
 #define MAP_FIXED_NOREPLACE_value 0x100000
 #ifndef MAP_FIXED_NOREPLACE
   #define MAP_FIXED_NOREPLACE MAP_FIXED_NOREPLACE_value
-#else
+#elif !defined(__COSMOPOLITAN__) // Cosmo selects the constant at startup.
   // Sanity-check our assumed default value if we build with a new enough libc.
   STATIC_ASSERT(MAP_FIXED_NOREPLACE == MAP_FIXED_NOREPLACE_value);
 #endif
@@ -3357,7 +3363,7 @@ int os::Linux::sched_getcpu_syscall(void) {
     #define SYS_getcpu 318
   #endif
   retval = syscall(SYS_getcpu, &cpu, nullptr, nullptr);
-#elif defined(AMD64)
+#elif defined(AMD64) && !defined(__COSMOPOLITAN__)
 // Unfortunately we have to bring all these macros here from vsyscall.h
 // to be able to compile on old linuxes.
   #define __NR_vgetcpu 2
@@ -3374,8 +3380,8 @@ int os::Linux::sched_getcpu_syscall(void) {
 
 void os::Linux::sched_getcpu_init() {
   // sched_getcpu() should be in libc.
-#if defined(SVM) && defined(MUSL_LIBC)
-  // dlsym() cannot resolve symbols in a statically linked musl executable.
+#if defined(SVM) && (defined(MUSL_LIBC) || defined(__COSMOPOLITAN__))
+  // dlsym() cannot resolve symbols in a statically linked executable.
   set_sched_getcpu(&::sched_getcpu);
 #else
   set_sched_getcpu(CAST_TO_FN_PTR(sched_getcpu_func_t,
@@ -4527,6 +4533,11 @@ OSReturn os::get_native_priority(const Thread* const thread,
 jlong os::Linux::thread_cpu_time(clockid_t clockid) {
   struct timespec tp;
   int status = clock_gettime(clockid, &tp);
+#ifdef __COSMOPOLITAN__
+  if (status != 0) {
+    return -1;
+  }
+#endif
   assert(status == 0, "clock_gettime error: %s", os::strerror(errno));
   return (tp.tv_sec * NANOSECS_PER_SEC) + tp.tv_nsec;
 }
@@ -4647,7 +4658,7 @@ void os::init(void) {
   Linux::_main_thread = pthread_self();
 
   // retrieve entry point for pthread_setname_np
-#if defined(SVM) && defined(MUSL_LIBC)
+#if defined(SVM) && (defined(MUSL_LIBC) || defined(__COSMOPOLITAN__))
   Linux::_pthread_setname_np = &::pthread_setname_np;
 #else
   Linux::_pthread_setname_np =
@@ -5299,6 +5310,14 @@ int os::open(const char *path, int oflag, int mode) {
 // time (as mandated by the POSIX standard POSIX.1-2024/IEEE Std 1003.1-2024
 // §3.90).
 static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
+#ifdef __COSMOPOLITAN__
+  // Cosmo exposes only the current thread's total CPU time.
+  if (!total || !pthread_equal(thread->osthread()->pthread_id(), pthread_self())) {
+    return false;
+  }
+  *clockid = CLOCK_THREAD_CPUTIME_ID;
+  return true;
+#else
   constexpr clockid_t CLOCK_TYPE_MASK = 3;
   constexpr clockid_t CPUCLOCK_VIRT = 1;
 
@@ -5317,6 +5336,7 @@ static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
   }
 
   return true;
+#endif
 }
 
 static jlong user_thread_cpu_time(Thread *thread);
@@ -5387,7 +5407,11 @@ void os::thread_cpu_time_info(jvmtiTimerInfo *info_ptr) {
 #endif // !SVM
 
 bool os::is_thread_cpu_time_supported() {
+#ifdef __COSMOPOLITAN__
+  return false; // No pthread_getcpuclockid for arbitrary threads.
+#else
   return true;
+#endif
 }
 
 // System loadavg support.  Returns -1 if load average cannot be obtained.
