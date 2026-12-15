@@ -174,6 +174,11 @@ void ShenandoahControlThread::run_service() {
           ShouldNotReachHere();
       }
 
+      // A degenerated cycle can resume marking that started before the request.
+      if (!heap->cancelled_gc() && (mode != stw_degenerated || degen_point == ShenandoahGC::_degenerated_outside_cycle)) {
+        heap->global_generation()->update_completed_gc_id(get_gc_id());
+      }
+
       // If this was the requested GC cycle, notify waiters about it
       if (is_gc_requested) {
         notify_gc_waiters();
@@ -410,13 +415,14 @@ void ShenandoahControlThread::handle_requested_gc(GCCause::Cause cause) {
   // opportunities for cleanup that were made available before the caller
   // requested the GC.
 
+  // Another request can start the next cycle before a notified waiter reacquires
+  // the lock. As in generational mode, wait for that cycle to finish as well.
+  ShenandoahGeneration* const global = ShenandoahHeap::heap()->global_generation();
   MonitorLocker ml(&_gc_waiters_lock);
-  size_t current_gc_id = get_gc_id();
-  size_t required_gc_id = current_gc_id + 1;
-  while (current_gc_id < required_gc_id && !should_terminate()) {
+  const size_t entry_gc_id = get_gc_id();
+  while (global->completed_gc_id() <= entry_gc_id && !should_terminate()) {
     notify_control_thread(cause);
     ml.wait();
-    current_gc_id = get_gc_id();
   }
 }
 
