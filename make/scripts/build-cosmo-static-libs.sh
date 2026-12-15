@@ -63,7 +63,7 @@ cd "$build"
 bash "$src/configure" --with-boot-jdk="$boot" --enable-headless-only \
     --with-version-string="$runtime" --with-version-date="$(release_value JAVA_VERSION_DATE)" \
     --with-vendor-name="$(release_value IMPLEMENTOR)" --with-debug-level=release \
-    --with-zlib=bundled --with-libpng=bundled --with-native-debug-symbols=none \
+    --with-native-debug-symbols=none --with-freetype=bundled --with-zlib=bundled --with-libpng=bundled \
     --disable-warnings-as-errors --disable-precompiled-headers --disable-dtrace \
     --with-extra-cflags="$flags" --with-extra-cxxflags="$flags" \
     CC="$cc" CXX="$cxx" AR="$binutils-ar" STRIP="$binutils-strip" OBJCOPY="$binutils-objcopy"
