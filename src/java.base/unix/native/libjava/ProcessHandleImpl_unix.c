@@ -228,15 +228,15 @@ Java_java_lang_ProcessHandleImpl_waitForProcessExit0(JNIEnv* env,
          * Note: waitid on Mac OS X 10.7 seems to be broken;
          * it does not return the exit status consistently.
          */
+#ifdef __COSMOPOLITAN__
+        /* Cosmo has no waitid. Let ProcessHandleImpl poll for exit instead
+         * of consuming the status needed by the process reaper. */
+        return java_lang_ProcessHandleImpl_NOT_A_CHILD;
+#else
         siginfo_t siginfo;
         int options = WEXITED |  WNOWAIT;
         memset(&siginfo, 0, sizeof siginfo);
-#if !defined(__COSMOPOLITAN__)
         while (waitid(P_PID, pid, &siginfo, options) < 0) {
-#else
-        int wstatus;
-        while (waitpid(pid, &wstatus, options) < 0) {
-#endif
             switch (errno) {
                 case ECHILD:
                     return java_lang_ProcessHandleImpl_NOT_A_CHILD; // No child
@@ -258,6 +258,7 @@ Java_java_lang_ProcessHandleImpl_waitForProcessExit0(JNIEnv* env,
               */
              return siginfo.si_status;
         }
+#endif
     }
 }
 

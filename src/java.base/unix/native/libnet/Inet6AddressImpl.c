@@ -541,11 +541,11 @@ tcp_ping6(JNIEnv *env, SOCKETADDRESS *sa, SOCKETADDRESS *netif, jint timeout,
  * expires or an answer is received.
  * Returns true if an ECHO_REPLY is received, false otherwise.
  */
+#ifndef __COSMOPOLITAN__
 static jboolean
 ping6(JNIEnv *env, jint fd, SOCKETADDRESS *sa, SOCKETADDRESS *netif,
       jint timeout, jint ttl)
 {
-#if !defined(__COSMOPOLITAN__)
     jint n, size = 60 * 1024, tmout2, seq = 1;
     socklen_t len;
     unsigned char sendbuf[1500], recvbuf[1500];
@@ -658,9 +658,9 @@ ping6(JNIEnv *env, jint fd, SOCKETADDRESS *sa, SOCKETADDRESS *netif,
         timeout -= 1000;
     } while (timeout > 0);
     close(fd);
-#endif
     return JNI_FALSE;
 }
+#endif
 
 /*
  * Class:     java_net_Inet6AddressImpl
@@ -674,7 +674,7 @@ Java_java_net_Inet6AddressImpl_isReachable0(JNIEnv *env, jobject this,
                                             jint ttl, jint if_scope)
 {
     jbyte caddr[16];
-    jint sz, fd;
+    jint sz;
     SOCKETADDRESS sa, inf, *netif = NULL;
 
     // If IPv6 is not enabled, then we can't reach an IPv6 address, can we?
@@ -713,13 +713,18 @@ Java_java_net_Inet6AddressImpl_isReachable0(JNIEnv *env, jobject this,
         netif = &inf;
     }
 
+#ifdef __COSMOPOLITAN__
+    // The Cosmo toolchain has no ICMP headers. Use the usual TCP fallback.
+    return tcp_ping6(env, &sa, netif, timeout, ttl);
+#else
     // Let's try to create a RAW socket to send ICMP packets.
     // This usually requires "root" privileges, so it's likely to fail.
-    fd = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+    jint fd = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
     if (fd == -1) {
         return tcp_ping6(env, &sa, netif, timeout, ttl);
     } else {
         // It didn't fail, so we can use ICMP_ECHO requests.
         return ping6(env, fd, &sa, netif, timeout, ttl);
     }
+#endif
 }

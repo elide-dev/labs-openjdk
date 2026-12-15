@@ -47,7 +47,7 @@
 
 #include "java_net_InetAddress.h"
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__COSMOPOLITAN__)
     #define _PATH_PROCNET_IFINET6 "/proc/net/if_inet6"
 #endif
 
@@ -393,9 +393,7 @@ JNIEXPORT jboolean JNICALL Java_java_net_NetworkInterface_boundInetAddress0
         }
         if (find_bound_interface(env, ifs, iaObj, family) != NULL)
             bound = JNI_TRUE;
-    }
-#if !defined(__COSMOPOLITAN__)
-    else if (ipv6_available()) {
+    } else if (ipv6_available()) {
         // If IPv6 is available then enumerate IPv6 addresses.
         // User can disable ipv6 explicitly by -Djava.net.preferIPv4Stack=true,
         // so we have to call ipv6_available()
@@ -414,7 +412,6 @@ JNIEXPORT jboolean JNICALL Java_java_net_NetworkInterface_boundInetAddress0
         if (find_bound_interface(env, ifs, iaObj, family) != NULL)
             bound = JNI_TRUE;
     }
-#endif
 
 cleanup:
     freeif(ifs);
@@ -583,7 +580,6 @@ JNIEXPORT jbyteArray JNICALL Java_java_net_NetworkInterface_getMacAddr0
     jboolean isCopy;
     const char *name_utf;
 
-#if !defined(__COSMOPOLITAN__)
     if (name != NULL) {
         name_utf = (*env)->GetStringUTFChars(env, name, &isCopy);
     } else {
@@ -618,11 +614,6 @@ JNIEXPORT jbyteArray JNICALL Java_java_net_NetworkInterface_getMacAddr0
 
     // release the UTF string and interface list
     (*env)->ReleaseStringUTFChars(env, name, name_utf);
-#else
-    JNU_ThrowByNameWithMessageAndLastError
-        (env, JNU_JAVANETPKG "SocketException", "cosmo stub");
-    return ret;
-#endif
 
     return ret;
 }
@@ -639,7 +630,6 @@ JNIEXPORT jint JNICALL Java_java_net_NetworkInterface_getMTU0
     int sock, ret = -1;
     const char* name_utf = NULL;
 
-#if !defined(__COSMOPOLITAN__)
     if (name != NULL) {
         name_utf = (*env)->GetStringUTFChars(env, name, &isCopy);
     } else {
@@ -663,10 +653,6 @@ JNIEXPORT jint JNICALL Java_java_net_NetworkInterface_getMTU0
     (*env)->ReleaseStringUTFChars(env, name, name_utf);
 
     close(sock);
-#else
-    JNU_ThrowByNameWithMessageAndLastError
-        (env, JNU_JAVANETPKG "SocketException", "cosmo stub");
-#endif
     return ret;
 }
 
@@ -677,7 +663,6 @@ static int getFlags0(JNIEnv *env, jstring name) {
     int ret, sock, flags = 0;
     const char *name_utf;
 
-#if !defined(__COSMOPOLITAN__)
     if (name != NULL) {
         name_utf = (*env)->GetStringUTFChars(env, name, &isCopy);
     } else {
@@ -705,11 +690,6 @@ static int getFlags0(JNIEnv *env, jstring name) {
             (env, JNU_JAVANETPKG "SocketException", "getFlags() failed");
         return -1;
     }
-#else
-    JNU_ThrowByNameWithMessageAndLastError
-        (env, JNU_JAVANETPKG "SocketException", "cosmo stub");
-    return -1;
-#endif
 
     return flags;
 }
@@ -895,7 +875,6 @@ static netif *enumInterfaces(JNIEnv *env) {
         }
     }
 
-#if !defined(__COSMOPOLITAN__)
     // If IPv6 is available then enumerate IPv6 addresses.
     // User can disable ipv6 explicitly by -Djava.net.preferIPv4Stack=true,
     // so we have to call ipv6_available()
@@ -914,7 +893,6 @@ static netif *enumInterfaces(JNIEnv *env) {
             return NULL;
         }
     }
-#endif
 
     return ifs;
 }
@@ -1171,8 +1149,15 @@ static int openSocket(JNIEnv *env, int proto) {
     return sock;
 }
 
+#ifdef __COSMOPOLITAN__
+/* Cosmopolitan provides the Linux-compatible ioctl layout, but exposes
+ * fewer aliases for the shared fields in struct ifreq. */
+#define ifr_hwaddr ifr_addr
+#define ifr_mtu ifr_ifru.ifru_ivalue
+#endif
+
 /** Linux **/
-#if defined(__linux__)
+#if defined(__linux__) || defined(__COSMOPOLITAN__)
 
 /*
  * Opens a socket for further ioctl calls. Tries AF_INET socket first and
@@ -1890,106 +1875,3 @@ static int getFlags(int sock, const char *ifname, int *flags) {
     return 0;
 }
 #endif /* _ALLBSD_SOURCE */
-
-#if defined(__COSMOPOLITAN__)
-static netif *enumIPv4Interfaces(JNIEnv *env, int sock, netif *ifs) {
-    struct ifconf ifc;
-    struct ifreq *ifreqP;
-    char *buf = NULL;
-    unsigned i;
-
-    // do a dummy SIOCGIFCONF to determine the buffer size
-    // SIOCGIFCOUNT doesn't work
-    ifc.ifc_buf = NULL;
-    if (ioctl(sock, SIOCGIFCONF, (char *)&ifc) < 0) {
-        JNU_ThrowByNameWithMessageAndLastError
-            (env, JNU_JAVANETPKG "SocketException", "ioctl(SIOCGIFCONF) failed");
-        return ifs;
-    }
-
-    // call SIOCGIFCONF to enumerate the interfaces
-    CHECKED_MALLOC3(buf, char *, ifc.ifc_len);
-    ifc.ifc_buf = buf;
-    if (ioctl(sock, SIOCGIFCONF, (char *)&ifc) < 0) {
-        JNU_ThrowByNameWithMessageAndLastError
-            (env, JNU_JAVANETPKG "SocketException", "ioctl(SIOCGIFCONF) failed");
-        free(buf);
-        return ifs;
-    }
-
-    // iterate through each interface
-    ifreqP = ifc.ifc_req;
-    for (i = 0; i < ifc.ifc_len / sizeof(struct ifreq); i++, ifreqP++) {
-        struct sockaddr addr, broadaddr, *broadaddrP = NULL;
-        short prefix = 0;
-
-        // ignore non IPv4 addresses
-        if (ifreqP->ifr_addr.sa_family != AF_INET) {
-            continue;
-        }
-
-        // save socket address
-        memcpy(&addr, &(ifreqP->ifr_addr), sizeof(struct sockaddr));
-
-        // determine broadcast address, if applicable
-        if ((ioctl(sock, SIOCGIFFLAGS, ifreqP) == 0) &&
-            ifreqP->ifr_flags & IFF_BROADCAST) {
-
-            // restore socket address to ifreqP
-            memcpy(&(ifreqP->ifr_addr), &addr, sizeof(struct sockaddr));
-
-            if (ioctl(sock, SIOCGIFBRDADDR, ifreqP) == 0) {
-                memcpy(&broadaddr, &(ifreqP->ifr_broadaddr),
-                       sizeof(struct sockaddr));
-                broadaddrP = &broadaddr;
-            }
-        }
-
-        // restore socket address to ifreqP
-        memcpy(&(ifreqP->ifr_addr), &addr, sizeof(struct sockaddr));
-
-        // determine netmask
-        if (ioctl(sock, SIOCGIFNETMASK, ifreqP) == 0) {
-            prefix = translateIPv4AddressToPrefix(
-                         (struct sockaddr_in *)&(ifreqP->ifr_netmask));
-        }
-
-        // add interface to the list
-        ifs = addif(env, sock, ifreqP->ifr_name, ifs,
-                    &addr, broadaddrP, AF_INET, prefix);
-
-        // in case of exception, free interface list and buffer and return NULL
-        if ((*env)->ExceptionCheck(env)) {
-            free(buf);
-            freeif(ifs);
-            return NULL;
-        }
-    }
-
-    // free buffer
-    free(buf);
-    return ifs;
-}
-
-static int getIndex(int sock, const char *name) {
-    return -1;
-}
-
-static int getFlags(int sock, const char *ifname, int *flags) {
-    struct ifreq if2;
-    memset((char *)&if2, 0, sizeof(if2));
-    strncpy(if2.ifr_name, ifname, sizeof(if2.ifr_name));
-    if2.ifr_name[sizeof(if2.ifr_name) - 1] = 0;
-
-    if (ioctl(sock, SIOCGIFFLAGS, (char *)&if2) < 0) {
-        return -1;
-    }
-
-    if (sizeof(if2.ifr_flags) == sizeof(short)) {
-        *flags = (if2.ifr_flags & 0xffff);
-    } else {
-        *flags = if2.ifr_flags;
-    }
-    return 0;
-}
-#endif

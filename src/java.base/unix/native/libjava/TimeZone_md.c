@@ -45,12 +45,9 @@
 #define filegets        fgets
 #define fileclose       fclose
 
-#if defined(__linux__) || defined(_ALLBSD_SOURCE)
+#if defined(__linux__) || defined(_ALLBSD_SOURCE) || defined(__COSMOPOLITAN__)
 static const char *ZONEINFO_DIR = "/usr/share/zoneinfo";
 static const char *DEFAULT_ZONEINFO_FILE = "/etc/localtime";
-#elif defined(__COSMOPOLITAN__)
-static const char *ZONEINFO_DIR = "/zip/usr/share/zoneinfo";
-static const char *DEFAULT_ZONEINFO_FILE = "/zip/usr/share/zoneinfo/America/Los_Angeles";
 #else
 static const char *SYS_INIT_FILE = "/etc/default/init";
 static const char *ZONEINFO_DIR = "/usr/share/lib/zoneinfo";

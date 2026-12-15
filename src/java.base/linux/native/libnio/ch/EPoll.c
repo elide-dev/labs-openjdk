@@ -75,6 +75,7 @@ Java_sun_nio_ch_EPoll_create(JNIEnv *env, jclass clazz) {
     int epfd = epoll_create1(EPOLL_CLOEXEC);
 #else
     int epfd = -1;
+    errno = ENOSYS;
 #endif
     if (epfd < 0) {
         JNU_ThrowIOExceptionWithLastError(env, "epoll_create1 failed");

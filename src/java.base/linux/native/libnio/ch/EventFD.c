@@ -25,6 +25,8 @@
 
 #if !defined(__COSMOPOLITAN__)
 #include <sys/eventfd.h>
+#else
+#include <errno.h>
 #endif
 
 #include "jni.h"
@@ -43,6 +45,7 @@ Java_sun_nio_ch_EventFD_eventfd0(JNIEnv *env, jclass klazz)
     int efd = eventfd((uint64_t)0, 0);
 #else
     int efd = -1;
+    errno = ENOSYS;
 #endif
     if (efd == -1) {
         JNU_ThrowIOExceptionWithLastError(env, "eventfd failed");

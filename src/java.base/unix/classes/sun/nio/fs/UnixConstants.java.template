@@ -147,9 +147,9 @@ class UnixConstants {
     static final int PREFIX_AT_SYMLINK_NOFOLLOW = AT_SYMLINK_NOFOLLOW;
     static final int PREFIX_AT_REMOVEDIR = AT_REMOVEDIR;
 #else
-    static int PREFIX_AT_FDCWD = cosmoMagic("AT_FDCWD");
-    static int PREFIX_AT_SYMLINK_NOFOLLOW = cosmoMagic("AT_SYMLINK_NOFOLLOW");
-    static int PREFIX_AT_REMOVEDIR = cosmoMagic("AT_REMOVEDIR");
+    static final int PREFIX_AT_FDCWD = cosmoMagic0("AT_FDCWD");
+    static final int PREFIX_AT_SYMLINK_NOFOLLOW = cosmoMagic0("AT_SYMLINK_NOFOLLOW");
+    static final int PREFIX_AT_REMOVEDIR = cosmoMagic0("AT_REMOVEDIR");
 #endif
 #else
     // not supported (dummy values will not be used at runtime).
@@ -184,14 +184,7 @@ class UnixConstants {
 #endif
 
 #if defined(__COSMOPOLITAN__)
-    /**
-     * cosmoMagic(const char* name)
-     *
-     * @return  link target
-     */
-    private static int cosmoMagic (String name) {
-        return cosmoMagic0(name);
-    }
+    // Cosmopolitan selects these constants at process startup.
     private static native int cosmoMagic0(String name);
 #endif
 

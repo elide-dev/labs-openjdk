@@ -19,58 +19,29 @@
  * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
  *
  */
-#if defined(__COSMOPOLITAN__)
 #include "jni.h"
-#include "jni_util.h"
-#include "jlong.h"
+#include "sun_nio_fs_UnixConstants.h"
 
-#include "nio.h"
-
-#include <stdlib.h>
-#include <unistd.h>
-#include <errno.h>
 #include <fcntl.h>
-
-#include "sun_nio_fs_UnixFileSystem.h"
-
-static void throwUnixException(JNIEnv* env, int errnum) {
-    jobject x = JNU_NewObjectByName(env, "sun/nio/fs/UnixException",
-        "(I)V", errnum);
-    if (x != NULL) {
-        (*env)->Throw(env, x);
-    }
-}
-
-struct MagicNumberWithString {
-    char *str;
-    int value;
-};
-
-#define COSMO_MAGIC_KVPAIR(x) {.str = #x , .value = x}
-static struct MagicNumberWithString magicMap[] = {
-    COSMO_MAGIC_KVPAIR(AT_FDCWD),
-    COSMO_MAGIC_KVPAIR(AT_SYMLINK_NOFOLLOW),
-    COSMO_MAGIC_KVPAIR(AT_REMOVEDIR)
-};
-#undef COSMO_MAGIC_KVPAIR
-static int magicMapSize = 3;
+#include <string.h>
 
 JNIEXPORT jint JNICALL
 Java_sun_nio_fs_UnixConstants_cosmoMagic0
-    (JNIEnv* env, jclass this, jstring name)
+    (JNIEnv *env, jclass cls, jstring name)
 {
-    const char *cname = JNU_GetStringPlatformChars(env, name, NULL);
-    jint res = 0;
-    if (!cname) {
-        return res;
+    const char *key = (*env)->GetStringUTFChars(env, name, NULL);
+    if (key == NULL) {
+        return 0;
     }
 
-    for (int i = 0; i<magicMapSize; ++i) {
-        if(0 == strcmp(magicMap[i].str, cname)) {
-            res = magicMap[i].value;
-        }
+    jint value = 0;
+    if (strcmp(key, "AT_FDCWD") == 0) {
+        value = AT_FDCWD;
+    } else if (strcmp(key, "AT_SYMLINK_NOFOLLOW") == 0) {
+        value = AT_SYMLINK_NOFOLLOW;
+    } else if (strcmp(key, "AT_REMOVEDIR") == 0) {
+        value = AT_REMOVEDIR;
     }
-    JNU_ReleaseStringPlatformChars(env, name, cname);
-    return res;
+    (*env)->ReleaseStringUTFChars(env, name, key);
+    return value;
 }
-#endif

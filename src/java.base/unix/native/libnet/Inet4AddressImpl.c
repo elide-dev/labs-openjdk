@@ -341,11 +341,11 @@ tcp_ping4(JNIEnv *env, SOCKETADDRESS *sa, SOCKETADDRESS *netif, jint timeout,
  * expires or an answer is received.
  * Returns true if an ECHO_REPLY is received, false otherwise.
  */
+#ifndef __COSMOPOLITAN__
 static jboolean
 ping4(JNIEnv *env, jint fd, SOCKETADDRESS *sa, SOCKETADDRESS *netif,
       jint timeout, jint ttl)
 {
-#if !defined(__COSMOPOLITAN__)
     jint n, size = 60 * 1024, hlen, tmout2, seq = 1;
     socklen_t len;
     unsigned char sendbuf[1500], recvbuf[1500];
@@ -457,9 +457,9 @@ ping4(JNIEnv *env, jint fd, SOCKETADDRESS *sa, SOCKETADDRESS *netif,
         timeout -= 1000;
     } while (timeout > 0);
     close(fd);
-#endif
     return JNI_FALSE;
 }
+#endif
 
 /*
  * Class:     java_net_Inet4AddressImpl
@@ -472,7 +472,7 @@ Java_java_net_Inet4AddressImpl_isReachable0(JNIEnv *env, jobject this,
                                             jbyteArray ifArray, jint ttl)
 {
     jbyte caddr[4];
-    jint addr = 0, sz, fd;
+    jint addr = 0, sz;
     SOCKETADDRESS sa, inf, *netif = NULL;
 
     // check if address array size is 4 (IPv4 address)
@@ -506,13 +506,18 @@ Java_java_net_Inet4AddressImpl_isReachable0(JNIEnv *env, jobject this,
         netif = &inf;
     }
 
+#ifdef __COSMOPOLITAN__
+    // The Cosmo toolchain has no ICMP headers. Use the usual TCP fallback.
+    return tcp_ping4(env, &sa, netif, timeout, ttl);
+#else
     // Let's try to create a RAW socket to send ICMP packets.
     // This usually requires "root" privileges, so it's likely to fail.
-    fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    jint fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (fd == -1) {
         return tcp_ping4(env, &sa, netif, timeout, ttl);
     } else {
         // It didn't fail, so we can use ICMP_ECHO requests.
         return ping4(env, fd, &sa, netif, timeout, ttl);
     }
+#endif
 }

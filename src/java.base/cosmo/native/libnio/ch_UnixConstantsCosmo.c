@@ -19,69 +19,50 @@
  * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
  *
  */
-#if defined(__COSMOPOLITAN__)
 #include "jni.h"
-#include "jni_util.h"
-#include "jlong.h"
+#include "sun_nio_ch_SocketOptionRegistry_LazyInitialization.h"
 
-#include "nio.h"
-
-#include <stdlib.h>
-#include <unistd.h>
-#include <errno.h>
 #include <netdb.h>
 #include <sys/socket.h>
-
-#include "sun_nio_fs_UnixFileSystem.h"
-
-static void throwUnixException(JNIEnv* env, int errnum) {
-    jobject x = JNU_NewObjectByName(env, "sun/nio/fs/UnixException",
-        "(I)V", errnum);
-    if (x != NULL) {
-        (*env)->Throw(env, x);
-    }
-}
-
-struct MagicNumberWithString {
-    char *str;
-    int value;
-};
-
-#define COSMO_MAGIC_KVPAIR(x) {.str = #x , .value = x }
-static struct MagicNumberWithString magicMap[] = {
-    COSMO_MAGIC_KVPAIR(IP_MULTICAST_IF),
-    COSMO_MAGIC_KVPAIR(IP_MULTICAST_LOOP),
-    COSMO_MAGIC_KVPAIR(IP_MULTICAST_TTL),
-    COSMO_MAGIC_KVPAIR(IP_TOS),
-    COSMO_MAGIC_KVPAIR(SOL_SOCKET),
-    COSMO_MAGIC_KVPAIR(SO_BROADCAST),
-    COSMO_MAGIC_KVPAIR(SO_KEEPALIVE),
-    COSMO_MAGIC_KVPAIR(SO_LINGER),
-    COSMO_MAGIC_KVPAIR(SO_OOBINLINE),
-    COSMO_MAGIC_KVPAIR(SO_RCVBUF),
-    COSMO_MAGIC_KVPAIR(SO_REUSEADDR),
-    COSMO_MAGIC_KVPAIR(SO_REUSEPORT),
-    COSMO_MAGIC_KVPAIR(SO_SNDBUF)
-};
-#undef COSMO_MAGIC_KVPAIR
-static int magicMapSize = 13;
+#include <string.h>
 
 JNIEXPORT jint JNICALL
-Java_sun_nio_ch_SocketOptionRegistry_LazyInitialization_cosmoMagic0
-    (JNIEnv* env, jclass this, jstring name)
+Java_sun_nio_ch_SocketOptionRegistry_00024LazyInitialization_cosmoMagic0
+    (JNIEnv *env, jclass cls, jstring name)
 {
-    const char *cname = JNU_GetStringPlatformChars(env, name, NULL);
-    jint res = 0;
-    if (!cname) {
-        return res;
+    const char *key = (*env)->GetStringUTFChars(env, name, NULL);
+    if (key == NULL) {
+        return 0;
     }
 
-    for (int i = 0; i<magicMapSize; ++i) {
-        if (0 == strcmp(magicMap[i].str, cname)) {
-            res = magicMap[i].value;
-        }
+    jint value = 0;
+    if (strcmp(key, "IP_MULTICAST_IF") == 0) {
+        value = IP_MULTICAST_IF;
+    } else if (strcmp(key, "IP_MULTICAST_LOOP") == 0) {
+        value = IP_MULTICAST_LOOP;
+    } else if (strcmp(key, "IP_MULTICAST_TTL") == 0) {
+        value = IP_MULTICAST_TTL;
+    } else if (strcmp(key, "IP_TOS") == 0) {
+        value = IP_TOS;
+    } else if (strcmp(key, "SOL_SOCKET") == 0) {
+        value = SOL_SOCKET;
+    } else if (strcmp(key, "SO_BROADCAST") == 0) {
+        value = SO_BROADCAST;
+    } else if (strcmp(key, "SO_KEEPALIVE") == 0) {
+        value = SO_KEEPALIVE;
+    } else if (strcmp(key, "SO_LINGER") == 0) {
+        value = SO_LINGER;
+    } else if (strcmp(key, "SO_OOBINLINE") == 0) {
+        value = SO_OOBINLINE;
+    } else if (strcmp(key, "SO_RCVBUF") == 0) {
+        value = SO_RCVBUF;
+    } else if (strcmp(key, "SO_REUSEADDR") == 0) {
+        value = SO_REUSEADDR;
+    } else if (strcmp(key, "SO_REUSEPORT") == 0) {
+        value = SO_REUSEPORT;
+    } else if (strcmp(key, "SO_SNDBUF") == 0) {
+        value = SO_SNDBUF;
     }
-    JNU_ReleaseStringPlatformChars(env, name, cname);
-    return res;
+    (*env)->ReleaseStringUTFChars(env, name, key);
+    return value;
 }
-#endif
