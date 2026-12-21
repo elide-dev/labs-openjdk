@@ -287,9 +287,9 @@ public:
   void svm_ensure_workers_created();
 
 private:
-  // The control thread (and the regulator thread of the generational mode) is not started at
-  // initialization but at first need, so that a short-running isolate never starts it: creating a thread
-  // and waiting for it to run costs a noticeable part of the startup time of a small application.
+  // The control thread (and the regulator thread of the generational mode) and the WatcherThread are not
+  // started at initialization but at first need, so that a short-running isolate never starts them: creating
+  // a thread and waiting for it to run costs a noticeable part of the startup time of a small application.
   //
   // Until it runs, no GC cycle can start, and nothing evaluates the heuristics. Its controller object exists
   // from initialization on and records the requests that are made in the meantime. The thread is started by:
@@ -298,6 +298,7 @@ private:
   // - the mutator that takes a new region, once the allocated memory reaches _svm_gc_threads_alloc_threshold,
   //   which is below the usage at which a heuristic triggers its first cycle, or once the isolate is older
   //   than SvmGCThreadsStartDelayMillis, which bounds the delay of everything that is periodic.
+  // The WatcherThread starts with it. Its PeriodicTasks enroll at initialization and first run then.
   // At shutdown, a thread that was never started is not started in order to be stopped.
   enum SvmGCThreadsState {
     svm_gc_threads_deferred,

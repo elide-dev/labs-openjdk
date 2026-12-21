@@ -98,7 +98,9 @@ void PeriodicTask::enroll() {
   }
 
   WatcherThread* thread = WatcherThread::watcher_thread();
+#if !(defined(SVM) && INCLUDE_SHENANDOAHGC)
   assert(thread != nullptr || !Threads::is_vm_complete(), "vm created but no WatcherThread");
+#endif // !(SVM && INCLUDE_SHENANDOAHGC)
   if (thread != nullptr) {
     thread->unpark();
   }

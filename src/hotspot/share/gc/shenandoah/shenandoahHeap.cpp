@@ -603,6 +603,9 @@ void ShenandoahHeap::svm_start_gc_threads() {
     // requests are recorded in the controller, and the control thread sees them when it runs.
     return;
   }
+  // The PeriodicTasks only matter once the GC runs or the isolate has run for a while: they update the
+  // monitoring counters and trim the chunk pools. The tasks themselves are enrolled since initialization.
+  WatcherThread::start();
   svm_start_controller();
   Atomic::release_store(&_svm_gc_threads_state, (int) svm_gc_threads_started);
 }
