@@ -293,11 +293,10 @@ private:
   //
   // Until it runs, no GC cycle can start, and nothing evaluates the heuristics. Its controller object exists
   // from initialization on and records the requests that are made in the meantime. The thread is started by:
-  // - an allocation failure and an explicit GC request, before the requesting thread waits for the cycle
-  //   (a request of the VM operation thread, which doesn't wait, is served once another trigger fires);
+  // - an allocation failure or an explicit GC request, including one from the VM operation thread;
   // - the mutator that takes a new region, once the allocated memory reaches _svm_gc_threads_alloc_threshold,
   //   which is below the usage at which a heuristic triggers its first cycle, or once the isolate is older
-  //   than SvmGCThreadsStartDelayMillis, which bounds the delay of everything that is periodic.
+  //   than SvmGCThreadsStartDelayMillis. Idle isolates do not start periodic work on a timer.
   // The WatcherThread starts with it. Its PeriodicTasks enroll at initialization and first run then.
   // At shutdown, a thread that was never started is not started in order to be stopped.
   enum SvmGCThreadsState {
@@ -326,7 +325,7 @@ public:
   }
   // Starts the control thread if it was not started yet. The caller must not hold a lock. Any thread may
   // call this, also the VM operation thread at a safepoint (the new thread takes no part in SVM's safepoint
-  // protocol), but only an allocation failure does that, which cannot wait for another thread to do it.
+  // protocol). A racing starter records its request without waiting for thread creation to finish.
   inline void svm_ensure_gc_threads_started() {
     if (Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
       svm_start_gc_threads();

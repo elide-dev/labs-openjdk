@@ -94,7 +94,9 @@ void ShenandoahGenerationalControlThread::run_service() {
     // if there was no other cycle requested, cleanup and wait for the next request.
     if (!_heap->cancelled_gc()) {
       MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
-      if (_requested_gc_cause == GCCause::_no_gc) {
+      // An allocation failure only signals the monitor. If it raced with acquiring the lock,
+      // the cancellation is the only record of the request and the wait can be indefinite.
+      if (_requested_gc_cause == GCCause::_no_gc SVM_ONLY(&& !_heap->cancelled_gc())) {
         set_gc_mode(ml, none);
         ml.wait(wait_ms);
       }
@@ -729,6 +731,12 @@ void ShenandoahGenerationalControlThread::notify_control_thread(MonitorLocker& m
 
 void ShenandoahGenerationalControlThread::notify_cancellation(GCCause::Cause cause) {
   MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
+#ifdef SVM
+  // The controller may already have handled the cancellation before we acquired the lock.
+  if (!_heap->cancelled_gc()) {
+    return;
+  }
+#endif // SVM
   notify_cancellation(ml, cause);
 }
 

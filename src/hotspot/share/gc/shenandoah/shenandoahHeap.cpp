@@ -1844,12 +1844,9 @@ void ShenandoahHeap::collect_as_vm_thread(GCCause::Cause cause) {
 
 void ShenandoahHeap::collect(GCCause::Cause cause) {
 #ifdef SVM
-  // The requesting thread waits for a cycle of the control thread. The VM operation thread doesn't: its
-  // request is only recorded (see ShenandoahController::svm_record_gc_request()), so it leaves the start
-  // to a thread that is not inside a VM operation.
-  if (!Thread::current()->is_VM_thread()) {
-    svm_ensure_gc_threads_started();
-  }
+  // A VM operation records the request without waiting for a cycle. Start the controller here too,
+  // since there need not be another allocation to trigger startup after the operation returns.
+  svm_ensure_gc_threads_started();
 #endif // SVM
   control_thread()->request_gc(cause);
 }

@@ -562,9 +562,19 @@ objc_registerThreadWithCollector_t objc_registerThreadWithCollectorFunction = nu
 #endif
 #endif // !SVM
 
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+// Deferred GC threads must inherit the isolate creator's signal mask even when started by a mutator.
+static sigset_t _svm_initial_sigmask;
+static bool _svm_initial_sigmask_recorded = false;
+#endif // SVM && INCLUDE_SHENANDOAHGC
+
 // Thread start routine for all newly created threads
 static void *thread_native_entry(Thread *thread) {
-
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  if (_svm_initial_sigmask_recorded) {
+    pthread_sigmask(SIG_SETMASK, &_svm_initial_sigmask, nullptr);
+  }
+#endif // SVM && INCLUDE_SHENANDOAHGC
 #ifndef SVM
   thread->record_stack_base_and_size();
 #endif // !SVM
@@ -2148,6 +2158,9 @@ extern "C" {
 
 // this is called _after_ the global arguments have been parsed
 jint os::init_2(void) {
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  _svm_initial_sigmask_recorded = pthread_sigmask(SIG_SETMASK, nullptr, &_svm_initial_sigmask) == 0;
+#endif // SVM && INCLUDE_SHENANDOAHGC
 
   // This could be set after os::Posix::init() but all platforms
   // have to set it the same so we have to mirror Solaris.

@@ -876,20 +876,21 @@ bool os::Linux::manually_expand_stack(JavaThread * t, address addr) {
 // all of them were created at startup.
 static cpu_set_t _svm_initial_cpus;
 static sigset_t _svm_initial_sigmask;
-static bool _svm_initial_thread_attributes_recorded = false;
+static bool _svm_initial_cpus_recorded = false;
+static bool _svm_initial_sigmask_recorded = false;
 
 static void svm_record_initial_thread_attributes() {
-  // Fails if the machine has more CPUs than a cpu_set_t holds. New threads then inherit as before.
-  if (sched_getaffinity(0, sizeof(_svm_initial_cpus), &_svm_initial_cpus) == 0 &&
-      pthread_sigmask(SIG_SETMASK, nullptr, &_svm_initial_sigmask) == 0) {
-    _svm_initial_thread_attributes_recorded = true;
-  }
+  // A kernel CPU mask larger than cpu_set_t must not prevent restoring the signal mask.
+  _svm_initial_cpus_recorded = sched_getaffinity(0, sizeof(_svm_initial_cpus), &_svm_initial_cpus) == 0;
+  _svm_initial_sigmask_recorded = pthread_sigmask(SIG_SETMASK, nullptr, &_svm_initial_sigmask) == 0;
 }
 
 static void svm_apply_initial_thread_attributes() {
-  if (_svm_initial_thread_attributes_recorded) {
+  if (_svm_initial_cpus_recorded) {
     // Best effort: the CPUs may no longer be available to this process (e.g., a changed cpuset).
     sched_setaffinity(0, sizeof(_svm_initial_cpus), &_svm_initial_cpus);
+  }
+  if (_svm_initial_sigmask_recorded) {
     pthread_sigmask(SIG_SETMASK, &_svm_initial_sigmask, nullptr);
   }
 }
