@@ -86,21 +86,21 @@ jobs:
         uses: actions/checkout@v4
 
       - name: 'Get MSYS2'
-        uses: ./.github/actions/get-msys2
+        uses: $/.github/actions/get-msys2
 
       - name: 'Get the BootJDK'
         id: bootjdk
-        uses: ./.github/actions/get-bootjdk
+        uses: $/.github/actions/get-bootjdk
         with:
           platform: windows-x64
 
       - name: 'Get JTReg'
         id: jtreg
-        uses: ./.github/actions/get-jtreg
+        uses: $/.github/actions/get-jtreg
 
       - name: 'Get GTest'
         id: gtest
-        uses: ./.github/actions/get-gtest
+        uses: $/.github/actions/get-gtest
 
       - name: 'Check toolchain installed'
         id: toolchain-check
@@ -147,7 +147,7 @@ jobs:
 
       - name: 'Build'
         id: build
-        uses: ./.github/actions/do-build
+        uses: $/.github/actions/do-build
         with:
           make-target: '${{ inputs.make-target }} ${{ inputs.make-arguments }}'
           platform: ${{ inputs.platform }}
@@ -155,7 +155,7 @@ jobs:
         if: ${{ inputs.dry-run == false }}
 
       - name: 'Upload bundles'
-        uses: ./.github/actions/upload-bundles
+        uses: $/.github/actions/upload-bundles
         with:
           platform: ${{ inputs.platform }}
           debug-suffix: '${{ matrix.suffix }}'

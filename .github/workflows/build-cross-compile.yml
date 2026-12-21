@@ -98,13 +98,13 @@ jobs:
 
       - name: 'Get the BootJDK'
         id: bootjdk
-        uses: ./.github/actions/get-bootjdk
+        uses: $/.github/actions/get-bootjdk
         with:
           platform: linux-x64
 
       - name: 'Get GTest'
         id: gtest
-        uses: ./.github/actions/get-gtest
+        uses: $/.github/actions/get-gtest
 
         # Upgrading apt to solve libc6 installation bugs, see JDK-8260460.
       - name: 'Install toolchain and dependencies'
@@ -189,7 +189,7 @@ jobs:
 
       - name: 'Build'
         id: build
-        uses: ./.github/actions/do-build
+        uses: $/.github/actions/do-build
         with:
           make-target: 'hotspot ${{ inputs.make-arguments }}'
           platform: linux-${{ matrix.target-cpu }}
