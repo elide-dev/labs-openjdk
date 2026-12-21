@@ -867,11 +867,42 @@ bool os::Linux::manually_expand_stack(JavaThread * t, address addr) {
 //////////////////////////////////////////////////////////////////////////////
 // create new thread
 
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+// Shenandoah creates its threads on demand, from whichever application thread first needs them (see
+// ShenandoahHeap::svm_start_gc_threads()). A new thread inherits the CPU affinity and the signal mask of
+// its creator, and the GC workers inherit them from the control thread in turn. So that an application
+// thread that is pinned to a CPU doesn't pin the whole GC, every thread of this library starts with the
+// affinity and the signal mask of the thread that created the isolate, which is what it inherited when
+// all of them were created at startup.
+static cpu_set_t _svm_initial_cpus;
+static sigset_t _svm_initial_sigmask;
+static bool _svm_initial_thread_attributes_recorded = false;
+
+static void svm_record_initial_thread_attributes() {
+  // Fails if the machine has more CPUs than a cpu_set_t holds. New threads then inherit as before.
+  if (sched_getaffinity(0, sizeof(_svm_initial_cpus), &_svm_initial_cpus) == 0 &&
+      pthread_sigmask(SIG_SETMASK, nullptr, &_svm_initial_sigmask) == 0) {
+    _svm_initial_thread_attributes_recorded = true;
+  }
+}
+
+static void svm_apply_initial_thread_attributes() {
+  if (_svm_initial_thread_attributes_recorded) {
+    // Best effort: the CPUs may no longer be available to this process (e.g., a changed cpuset).
+    sched_setaffinity(0, sizeof(_svm_initial_cpus), &_svm_initial_cpus);
+    pthread_sigmask(SIG_SETMASK, &_svm_initial_sigmask, nullptr);
+  }
+}
+#endif // SVM && INCLUDE_SHENANDOAHGC
+
 // Thread start routine for all newly created threads
 static void *thread_native_entry(Thread *thread) {
 #ifndef SVM
   thread->record_stack_base_and_size();
 #endif // !SVM
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  svm_apply_initial_thread_attributes();
+#endif // SVM && INCLUDE_SHENANDOAHGC
 
 #ifndef __GLIBC__
   // Try to randomize the cache line index of hot stack frames.
@@ -4859,6 +4890,10 @@ jint os::init_2(void) {
   DEBUG_ONLY(os::set_mutex_init_done();)
 
   os::Posix::init_2();
+
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  svm_record_initial_thread_attributes();
+#endif // SVM && INCLUDE_SHENANDOAHGC
 
 #ifndef SVM
   if (PosixSignals::init() == JNI_ERR) {
