@@ -805,7 +805,13 @@ void ShenandoahGeneration::cancel_marking() {
   if (is_concurrent_mark_in_progress()) {
     set_mark_incomplete();
   }
-  _task_queues->clear();
+#ifdef SVM
+  // Nothing to clear if the queues don't exist yet.
+  if (Atomic::load_acquire(&_svm_task_queues_created))
+#endif // SVM
+  {
+    _task_queues->clear();
+  }
   ref_processor()->abandon_partial_discovery();
   set_concurrent_mark_in_progress(false);
 }
@@ -815,6 +821,9 @@ ShenandoahGeneration::ShenandoahGeneration(ShenandoahGenerationType type,
                                            size_t max_capacity) :
   _type(type),
   _task_queues(new ShenandoahObjToScanQueueSet(max_workers)),
+#ifdef SVM
+  _svm_task_queues_created(false),
+#endif // SVM
   _ref_processor(new ShenandoahReferenceProcessor(MAX2(max_workers, 1U))),
   _affiliated_region_count(0), _humongous_waste(0), _evacuation_reserve(0), _completed_gc_id(0),
   _used(0), _bytes_allocated_since_gc_start(0),
@@ -823,11 +832,35 @@ ShenandoahGeneration::ShenandoahGeneration(ShenandoahGenerationType type,
 {
   _is_marking_complete.set();
   assert(max_workers > 0, "At least one queue");
+#ifndef SVM
   for (uint i = 0; i < max_workers; ++i) {
     ShenandoahObjToScanQueue* task_queue = new ShenandoahObjToScanQueue();
     _task_queues->register_queue(i, task_queue);
   }
+#endif // !SVM
 }
+
+#ifdef SVM
+static volatile int _svm_task_queues_lock = 0;
+
+void ShenandoahGeneration::svm_create_task_queues() const {
+  // Any GC thread may be the first to ask for the queues, with or without locks held and at a safepoint,
+  // so this uses a spin lock like the materialization of regions (see ShenandoahHeap::svm_materialize_region()).
+  while (Atomic::cmpxchg(&_svm_task_queues_lock, 0, 1) != 0) {
+    while (Atomic::load(&_svm_task_queues_lock) != 0) {
+      os::naked_yield();
+    }
+  }
+  if (!_svm_task_queues_created) {
+    for (uint i = 0; i < _task_queues->size(); ++i) {
+      ShenandoahObjToScanQueue* task_queue = new ShenandoahObjToScanQueue();
+      _task_queues->register_queue(i, task_queue);
+    }
+    Atomic::release_store(&const_cast<ShenandoahGeneration*>(this)->_svm_task_queues_created, true);
+  }
+  Atomic::release_store(&_svm_task_queues_lock, 0);
+}
+#endif // SVM
 
 ShenandoahGeneration::~ShenandoahGeneration() {
   for (uint i = 0; i < _task_queues->size(); ++i) {
@@ -838,7 +871,7 @@ ShenandoahGeneration::~ShenandoahGeneration() {
 }
 
 void ShenandoahGeneration::reserve_task_queues(uint workers) {
-  _task_queues->reserve(workers);
+  task_queues()->reserve(workers);
 }
 
 ShenandoahObjToScanQueueSet* ShenandoahGeneration::old_gen_task_queues() const {

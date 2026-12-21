@@ -51,6 +51,12 @@ private:
 
   // Marking task queues and completeness
   ShenandoahObjToScanQueueSet* _task_queues;
+#ifdef SVM
+  // The queues of the set are created at first use (see task_queues()): every queue allocates its
+  // task buffer when it is constructed, and a short-running isolate never marks.
+  volatile bool _svm_task_queues_created;
+  void svm_create_task_queues() const;
+#endif // SVM
   ShenandoahSharedFlag _is_marking_complete;
 
   ShenandoahReferenceProcessor* const _ref_processor;
@@ -225,7 +231,16 @@ private:
   ShenandoahMarkingContext* complete_marking_context();
 
   // Task queues
+#ifndef SVM
   ShenandoahObjToScanQueueSet* task_queues() const { return _task_queues; }
+#else
+  ShenandoahObjToScanQueueSet* task_queues() const {
+    if (!Atomic::load_acquire(&_svm_task_queues_created)) {
+      svm_create_task_queues();
+    }
+    return _task_queues;
+  }
+#endif // !SVM
   virtual void reserve_task_queues(uint workers);
   virtual ShenandoahObjToScanQueueSet* old_gen_task_queues() const;
 
