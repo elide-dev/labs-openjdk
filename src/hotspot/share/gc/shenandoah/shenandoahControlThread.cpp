@@ -49,7 +49,9 @@ ShenandoahControlThread::ShenandoahControlThread() :
   _degen_point(ShenandoahGC::_degenerated_outside_cycle),
   _control_lock(CONTROL_LOCK_RANK, "ShenandoahControl_lock", true) {
   set_name("Shenandoah Control Thread");
+#ifndef SVM
   create_and_start();
+#endif // !SVM
 }
 
 void ShenandoahControlThread::run_service() {
@@ -260,6 +262,12 @@ void ShenandoahControlThread::run_service() {
     }
 
     MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
+#ifdef SVM
+    // A request can precede the first wait when the controller starts on demand.
+    if (should_terminate() || _gc_requested.is_set() || heap->cancelled_gc()) {
+      continue;
+    }
+#endif // SVM
     ml.wait(sleep);
   }
 }

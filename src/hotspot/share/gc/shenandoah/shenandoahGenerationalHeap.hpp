@@ -153,6 +153,9 @@ public:
   void complete_concurrent_cycle();
 private:
   void initialize_controller() override;
+#ifdef SVM
+  void svm_start_controller() override;
+#endif // SVM
   void entry_global_coalesce_and_fill();
 
   // Makes old regions parsable. This will also rebuild card offsets, which is necessary if classes were unloaded

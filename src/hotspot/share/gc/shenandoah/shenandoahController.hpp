@@ -181,6 +181,9 @@ public:
   // The generational Control thread also needs a generation recorded here, hence the per-controller
   // implementation.
   virtual void svm_record_gc_request(GCCause::Cause cause) = 0;
+
+  // Creates and starts the thread. The constructor doesn't: see ShenandoahHeap::svm_start_gc_threads().
+  void svm_start() { create_and_start(); }
 #endif // SVM
 
   // This is called for every allocation. The control thread accumulates

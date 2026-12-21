@@ -285,6 +285,52 @@ public:
 #ifdef SVM
   // Creates the GC workers if they don't exist yet. Called by the control thread before every GC cycle.
   void svm_ensure_workers_created();
+
+private:
+  // The control thread (and the regulator thread of the generational mode) and the WatcherThread are not
+  // started at initialization but at first need, so that a short-running isolate never starts them: creating
+  // a thread and waiting for it to run costs a noticeable part of the startup time of a small application.
+  //
+  // Until it runs, no GC cycle can start, and nothing evaluates the heuristics. Its controller object exists
+  // from initialization on and records the requests that are made in the meantime. The thread is started by:
+  // - an allocation failure or an explicit GC request, including one from the VM operation thread;
+  // - the mutator that takes a new region, once the allocated memory reaches _svm_gc_threads_alloc_threshold,
+  //   which is below the usage at which a heuristic triggers its first cycle, or once the isolate is older
+  //   than SvmGCThreadsStartDelayMillis. Idle isolates do not start periodic work on a timer.
+  // The WatcherThread starts with it. Its PeriodicTasks enroll at initialization and first run then.
+  // At shutdown, a thread that was never started is not started in order to be stopped.
+  enum SvmGCThreadsState {
+    svm_gc_threads_deferred,
+    svm_gc_threads_starting,
+    svm_gc_threads_started,
+    svm_gc_threads_never_started  // shut down before first need
+  };
+  static const size_t SvmGCThreadsAllocThresholdMax = 64 * M;
+  static const size_t SvmGCThreadsAllocThresholdDivisor = 32;
+  static const jlong SvmGCThreadsStartDelayMillis = 1000;
+
+  volatile int _svm_gc_threads_state;
+  size_t _svm_gc_threads_alloc_threshold;
+  jlong _svm_gc_threads_start_deadline;
+
+  void svm_start_gc_threads();
+  void svm_start_gc_threads_after_allocation();
+
+protected:
+  virtual void svm_start_controller();
+
+public:
+  inline bool svm_are_gc_threads_started() const {
+    return Atomic::load_acquire(&_svm_gc_threads_state) == svm_gc_threads_started;
+  }
+  // Starts the control thread if it was not started yet. The caller must not hold a lock. Any thread may
+  // call this, also the VM operation thread at a safepoint (the new thread takes no part in SVM's safepoint
+  // protocol). A racing starter records its request without waiting for thread creation to finish.
+  inline void svm_ensure_gc_threads_started() {
+    if (Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
+      svm_start_gc_threads();
+    }
+  }
 #endif // SVM
 
   WorkerThreads* workers() const;
@@ -317,6 +363,11 @@ private:
 
   void svm_materialize_regions_locked(size_t limit);
   ShenandoahHeapRegion* svm_materialize_region(size_t region_idx) const;
+
+  // The phase timings are several hundred small objects that only a GC cycle or a heap walk uses. They are
+  // created by the first thread that asks for them (also under _materialize_lock), which may be a GC thread
+  // or the VM operation thread at a safepoint, so that a short-running isolate never allocates them.
+  ShenandoahPhaseTimings* svm_create_phase_timings() const;
 #endif // SVM
 
 public:
@@ -601,7 +652,15 @@ public:
   ShenandoahFreeSet*         free_set()          const { return _free_set;          }
   ShenandoahPacer*           pacer()             const { return _pacer;             }
 
+#ifndef SVM
   ShenandoahPhaseTimings*    phase_timings()     const { return _phase_timings;     }
+#else
+  // Created at first use, see svm_create_phase_timings().
+  ShenandoahPhaseTimings*    phase_timings()     const {
+    ShenandoahPhaseTimings* const timings = Atomic::load_acquire(&_phase_timings);
+    return timings != nullptr ? timings : svm_create_phase_timings();
+  }
+#endif // !SVM
 
   ShenandoahEvacOOMHandler*  oom_evac_handler()        { return &_oom_evac_handler; }
 

@@ -703,7 +703,12 @@ jint Threads::create_vm(JavaVMInitArgs* args, bool* canTryAgain) {
 
   // Create WatcherThread as soon as we can since we need it in case
   // of hangs during error reporting.
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  // Shenandoah starts the WatcherThread at first need, see ShenandoahHeap::svm_start_gc_threads(). SVM has
+  // no error reporting timeouts. PeriodicTasks can enroll before the thread exists.
+#else
   WatcherThread::start();
+#endif // SVM && INCLUDE_SHENANDOAHGC
 
 #ifdef SVM
   main_thread->initialize();
