@@ -51,6 +51,10 @@ class ShenandoahRegulatorThread: public ConcurrentGCThread {
 
  public:
   explicit ShenandoahRegulatorThread(ShenandoahGenerationalControlThread* control_thread);
+#ifdef SVM
+  // Creates and starts the thread. The constructor doesn't: see ShenandoahHeap::svm_start_gc_threads().
+  void svm_start() { create_and_start(); }
+#endif // SVM
 
  protected:
   void run_service() override;

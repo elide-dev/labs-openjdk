@@ -566,6 +566,12 @@ jint ShenandoahHeap::initialize() {
 
   initialize_controller();
 
+#ifdef SVM
+  // The control thread is started at first need, see _svm_gc_threads_state.
+  _svm_gc_threads_alloc_threshold = MIN2(SvmGCThreadsAllocThresholdMax, soft_max_capacity() / SvmGCThreadsAllocThresholdDivisor);
+  _svm_gc_threads_start_deadline = os::javaTimeNanos() + SvmGCThreadsStartDelayMillis * NANOSECS_PER_MILLISEC;
+#endif // SVM
+
 #ifndef SVM
   if (ShenandoahUncommit) {
     _uncommit_thread = new ShenandoahUncommitThread(this);
@@ -581,6 +587,42 @@ jint ShenandoahHeap::initialize() {
 void ShenandoahHeap::initialize_controller() {
   _control_thread = new ShenandoahControlThread();
 }
+
+#ifdef SVM
+void ShenandoahHeap::svm_start_controller() {
+  _control_thread->svm_start();
+  if (_control_thread->osthread() == nullptr) {
+    // Without the control thread, the first allocation failure would wait forever.
+    vm_exit_out_of_memory(0, OOM_MALLOC_ERROR, "Shenandoah could not create its control thread");
+  }
+}
+
+void ShenandoahHeap::svm_start_gc_threads() {
+  if (Atomic::cmpxchg(&_svm_gc_threads_state, (int) svm_gc_threads_deferred, (int) svm_gc_threads_starting) != svm_gc_threads_deferred) {
+    // Another thread starts or started it, or the isolate shuts down. No need to wait for the other thread:
+    // requests are recorded in the controller, and the control thread sees them when it runs.
+    return;
+  }
+  svm_start_controller();
+  Atomic::release_store(&_svm_gc_threads_state, (int) svm_gc_threads_started);
+}
+
+void ShenandoahHeap::svm_start_gc_threads_after_allocation() {
+  // The control thread waits for SVM's VM operation thread before it does anything (see
+  // ConcurrentGCThread::run()), and an embedder may start that thread late, so don't be earlier. Don't start
+  // threads from within a VM operation either: the next mutator that takes a region does it. Should there
+  // be none, an allocation failure still starts the control thread, see ShenandoahController::handle_alloc_failure().
+  if (!Thread::is_VM_thread_started() || Thread::current()->is_VM_thread()) {
+    return;
+  }
+  // No cycle has run, so this is all the memory the mutators have allocated.
+  const ShenandoahGeneration* const generation = mode()->is_generational() ? young_generation() : global_generation();
+  if (generation->bytes_allocated_since_gc_start() >= _svm_gc_threads_alloc_threshold ||
+      os::javaTimeNanos() >= _svm_gc_threads_start_deadline) {
+    svm_start_gc_threads();
+  }
+}
+#endif // SVM
 
 void ShenandoahHeap::print_init_logger() const {
   ShenandoahInitLogger::print();
@@ -639,6 +681,9 @@ ShenandoahHeap::ShenandoahHeap(ShenandoahCollectorPolicy* policy) :
   _regions(nullptr),
   _affiliations(nullptr),
 #ifdef SVM
+  _svm_gc_threads_state(svm_gc_threads_deferred),
+  _svm_gc_threads_alloc_threshold(0),
+  _svm_gc_threads_start_deadline(0),
   _materialized_regions(0),
   _materialize_lock(0),
   _region_storage(nullptr),
@@ -1150,6 +1195,12 @@ HeapWord* ShenandoahHeap::allocate_memory(ShenandoahAllocRequest& req) {
   // This is called regardless of the outcome of the allocation to account
   // for any waste created by retiring regions with this request.
   increase_used(req);
+
+#ifdef SVM
+  if (in_new_region && req.is_mutator_alloc() && Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
+    svm_start_gc_threads_after_allocation();
+  }
+#endif // SVM
 
   if (result != nullptr) {
     size_t requested = req.size();
@@ -1789,6 +1840,14 @@ void ShenandoahHeap::collect_as_vm_thread(GCCause::Cause cause) {
 #endif // !SVM
 
 void ShenandoahHeap::collect(GCCause::Cause cause) {
+#ifdef SVM
+  // The requesting thread waits for a cycle of the control thread. The VM operation thread doesn't: its
+  // request is only recorded (see ShenandoahController::svm_record_gc_request()), so it leaves the start
+  // to a thread that is not inside a VM operation.
+  if (!Thread::current()->is_VM_thread()) {
+    svm_ensure_gc_threads_started();
+  }
+#endif // SVM
   control_thread()->request_gc(cause);
 }
 
@@ -1832,7 +1891,7 @@ void ShenandoahHeap::gc_threads_do(ThreadClosure* tcl) const {
     return;
   }
 
-  if (_control_thread != nullptr) {
+  if (_control_thread != nullptr SVM_ONLY(&& svm_are_gc_threads_started())) {
     tcl->do_thread(_control_thread);
   }
 
@@ -2657,7 +2716,14 @@ void ShenandoahHeap::stop() {
   mmu_tracker()->stop();
 
   // Step 2. Wait until GC worker exits normally (this will cancel any ongoing GC).
-  control_thread()->stop();
+#ifdef SVM
+  // Nothing to stop if the control thread was never started (see _svm_gc_threads_state). All other Java
+  // threads are gone at this point, so no thread is in the middle of starting it.
+  if (Atomic::cmpxchg(&_svm_gc_threads_state, (int) svm_gc_threads_deferred, (int) svm_gc_threads_never_started) != svm_gc_threads_deferred)
+#endif // SVM
+  {
+    control_thread()->stop();
+  }
 
   // Stop 4. Shutdown uncommit thread.
   if (_uncommit_thread != nullptr) {

@@ -144,15 +144,37 @@ void ShenandoahGenerationalHeap::initialize_controller() {
   _regulator_thread = new ShenandoahRegulatorThread(control_thread);
 }
 
+#ifdef SVM
+void ShenandoahGenerationalHeap::svm_start_controller() {
+  ShenandoahHeap::svm_start_controller();
+  // The regulator thread only makes requests to a running control thread.
+  regulator_thread()->svm_start();
+  if (regulator_thread()->osthread() == nullptr) {
+    vm_exit_out_of_memory(0, OOM_MALLOC_ERROR, "Shenandoah could not create its regulator thread");
+  }
+}
+#endif // SVM
+
 void ShenandoahGenerationalHeap::gc_threads_do(ThreadClosure* tcl) const {
   if (!shenandoah_policy()->is_at_shutdown()) {
     ShenandoahHeap::gc_threads_do(tcl);
+#ifdef SVM
+    // Started together with the control thread, see ShenandoahHeap::svm_start_gc_threads().
+    if (!svm_are_gc_threads_started()) {
+      return;
+    }
+#endif // SVM
     tcl->do_thread(regulator_thread());
   }
 }
 
 void ShenandoahGenerationalHeap::stop() {
   ShenandoahHeap::stop();
+#ifdef SVM
+  if (!svm_are_gc_threads_started()) {
+    return;
+  }
+#endif // SVM
   regulator_thread()->stop();
 }
 

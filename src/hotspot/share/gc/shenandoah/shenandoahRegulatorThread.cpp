@@ -45,7 +45,9 @@ ShenandoahRegulatorThread::ShenandoahRegulatorThread(ShenandoahGenerationalContr
   _global_heuristics = _heap->global_generation()->heuristics();
 
   set_name("Shenandoah Regulator Thread");
+#ifndef SVM
   create_and_start();
+#endif // !SVM
 }
 
 void ShenandoahRegulatorThread::run_service() {

@@ -49,7 +49,9 @@ ShenandoahControlThread::ShenandoahControlThread() :
   _degen_point(ShenandoahGC::_degenerated_outside_cycle),
   _control_lock(CONTROL_LOCK_RANK, "ShenandoahControl_lock", true) {
   set_name("Shenandoah Control Thread");
+#ifndef SVM
   create_and_start();
+#endif // !SVM
 }
 
 void ShenandoahControlThread::run_service() {

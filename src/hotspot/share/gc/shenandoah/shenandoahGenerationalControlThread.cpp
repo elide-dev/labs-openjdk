@@ -58,7 +58,9 @@ ShenandoahGenerationalControlThread::ShenandoahGenerationalControlThread() :
   _age_period(0) {
   shenandoah_assert_generational();
   set_name("Shenandoah Control Thread");
+#ifndef SVM
   create_and_start();
+#endif // !SVM
 }
 
 void ShenandoahGenerationalControlThread::run_service() {

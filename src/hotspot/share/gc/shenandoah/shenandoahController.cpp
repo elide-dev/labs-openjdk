@@ -62,6 +62,9 @@ void ShenandoahController::handle_alloc_failure(const ShenandoahAllocRequest& re
   ShenandoahHeap* const heap = ShenandoahHeap::heap();
 
 #ifdef SVM
+  // Only the control thread handles an allocation failure, and this thread is about to wait for it.
+  heap->svm_ensure_gc_threads_started();
+
   if (current()->is_VM_thread()) {
     svm_handle_alloc_failure_on_vm_thread(req, cause, block);
     return;
