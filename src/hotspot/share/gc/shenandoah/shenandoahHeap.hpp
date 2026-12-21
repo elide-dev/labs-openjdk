@@ -364,6 +364,11 @@ private:
 
   void svm_materialize_regions_locked(size_t limit);
   ShenandoahHeapRegion* svm_materialize_region(size_t region_idx) const;
+
+  // The phase timings are several hundred small objects that only a GC cycle or a heap walk uses. They are
+  // created by the first thread that asks for them (also under _materialize_lock), which may be a GC thread
+  // or the VM operation thread at a safepoint, so that a short-running isolate never allocates them.
+  ShenandoahPhaseTimings* svm_create_phase_timings() const;
 #endif // SVM
 
 public:
@@ -648,7 +653,15 @@ public:
   ShenandoahFreeSet*         free_set()          const { return _free_set;          }
   ShenandoahPacer*           pacer()             const { return _pacer;             }
 
+#ifndef SVM
   ShenandoahPhaseTimings*    phase_timings()     const { return _phase_timings;     }
+#else
+  // Created at first use, see svm_create_phase_timings().
+  ShenandoahPhaseTimings*    phase_timings()     const {
+    ShenandoahPhaseTimings* const timings = Atomic::load_acquire(&_phase_timings);
+    return timings != nullptr ? timings : svm_create_phase_timings();
+  }
+#endif // !SVM
 
   ShenandoahEvacOOMHandler*  oom_evac_handler()        { return &_oom_evac_handler; }
 

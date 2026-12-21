@@ -554,8 +554,8 @@ jint ShenandoahHeap::initialize() {
   }
 
   _monitoring_support = new ShenandoahMonitoringSupport(this);
-  _phase_timings = new ShenandoahPhaseTimings(max_workers());
 #ifndef SVM
+  _phase_timings = new ShenandoahPhaseTimings(max_workers());
   ShenandoahCodeRoots::initialize();
 
   if (ShenandoahPacing) {
@@ -3012,6 +3012,17 @@ ShenandoahHeapRegion* ShenandoahHeap::svm_materialize_region(size_t region_idx) 
     heap->svm_materialize_regions_locked(MIN2(_num_regions, align_up(region_idx + 1, batch)));
   }
   return _regions[region_idx];
+}
+
+ShenandoahPhaseTimings* ShenandoahHeap::svm_create_phase_timings() const {
+  ShenandoahHeap* const heap = const_cast<ShenandoahHeap*>(this);
+  ShenandoahMaterializeLocker locker(&heap->_materialize_lock);
+  ShenandoahPhaseTimings* timings = _phase_timings;
+  if (timings == nullptr) {
+    timings = new ShenandoahPhaseTimings(heap->max_workers());
+    Atomic::release_store(&heap->_phase_timings, timings);
+  }
+  return timings;
 }
 
 void ShenandoahHeap::svm_materialize_all_regions() {
