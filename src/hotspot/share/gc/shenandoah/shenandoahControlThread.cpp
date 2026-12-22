@@ -178,6 +178,9 @@ void ShenandoahControlThread::run_service() {
 
       // A degenerated cycle can resume marking that started before the request.
       if (!heap->cancelled_gc() && (mode != stw_degenerated || degen_point == ShenandoahGC::_degenerated_outside_cycle)) {
+#ifdef SVM
+        heap->svm_uncommit_after_explicit_gc(cause);
+#endif // SVM
         heap->global_generation()->update_completed_gc_id(get_gc_id());
       }
 

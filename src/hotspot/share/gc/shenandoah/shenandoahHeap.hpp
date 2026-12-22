@@ -608,6 +608,11 @@ public:
   // An explicit GC request may have freed regions, notify the uncommit thread.
   void notify_explicit_gc_requested();
 
+#ifdef SVM
+  // Return empty regions before publishing a successful explicit collection.
+  void svm_uncommit_after_explicit_gc(GCCause::Cause cause);
+#endif // SVM
+
 private:
   ShenandoahGeneration*  _global_generation;
 

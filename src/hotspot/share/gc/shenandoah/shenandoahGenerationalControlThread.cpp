@@ -561,6 +561,9 @@ void ShenandoahGenerationalControlThread::service_concurrent_cycle(ShenandoahGen
     // Cycle is complete
     _heap->notify_gc_progress();
     generation->record_success_concurrent(gc.abbreviated());
+#ifdef SVM
+    _heap->svm_uncommit_after_explicit_gc(cause);
+#endif // SVM
     generation->update_completed_gc_id(get_gc_id());
   } else {
     assert(_heap->cancelled_gc(), "Must have been cancelled");
@@ -633,6 +636,9 @@ void ShenandoahGenerationalControlThread::service_stw_full_cycle(GCCause::Cause 
   ShenandoahFullGC gc;
   gc.collect(cause);
   _degen_point = ShenandoahGC::_degenerated_unset;
+#ifdef SVM
+  _heap->svm_uncommit_after_explicit_gc(cause);
+#endif // SVM
   _heap->global_generation()->update_completed_gc_id(get_gc_id());
 }
 
