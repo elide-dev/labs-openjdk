@@ -69,7 +69,7 @@ namespace svm_gc {
  *    If V executes another VM operation (holds M), the try-lock fails and C waits up to 1 ms
  *    before it tries again (case 5 is the exception). C never blocks on M.
  *
- * 2. Allocation failure of J (handle_alloc_failure()): J cancels the cycle, requests a GC and blocks
+ * 2. Allocation failure of J (handle_alloc_failure()): J cancels the cycle, wakes C and blocks
  *    on _alloc_failure_waiters_lock. C sees the cancellation, the concurrent phase unwinds (W bail
  *    out), C runs a degenerated or full GC (case 1) and notifies J, which retries the allocation.
  *

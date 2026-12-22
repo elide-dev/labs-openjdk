@@ -379,12 +379,27 @@ void ShenandoahControlThread::service_stw_degenerated_cycle(GCCause::Cause cause
 }
 
 void ShenandoahControlThread::request_gc(GCCause::Cause cause) {
+#ifdef SVM
+  if (ShenandoahCollectorPolicy::is_allocation_failure(cause)) {
+    // The cancellation already requests recovery. Wake the controller without
+    // also requesting a fresh cycle after a degenerated GC resumes marking.
+    // The caller waits for recovery in handle_alloc_failure, not for a new GC id.
+    MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
+    if (ShenandoahHeap::heap()->cancelled_gc()) {
+      ml.notify();
+    }
+    return;
+  }
+#endif // SVM
   if (ShenandoahCollectorPolicy::should_handle_requested_gc(cause)) {
     handle_requested_gc(cause);
   }
 }
 
 void ShenandoahControlThread::notify_control_thread(GCCause::Cause cause) {
+#ifdef SVM
+  assert(!ShenandoahCollectorPolicy::is_allocation_failure(cause), "recovery must not request another cycle");
+#endif // SVM
   // Although setting gc request is under _controller_lock, the read side (run_service())
   // does not take the lock. We need to enforce following order, so that read side sees
   // latest requested gc cause when the flag is set.
@@ -411,8 +426,7 @@ void ShenandoahControlThread::handle_requested_gc(GCCause::Cause cause) {
 
 #ifdef SVM
   if (Thread::current()->is_VM_thread()) {
-    // The VM operation thread requested a GC (e.g. System.gc() invoked from within a VM operation,
-    // or an allocation failure, see ShenandoahController::svm_handle_alloc_failure_on_vm_thread()).
+    // The VM operation thread requested a GC (e.g. System.gc() invoked from within a VM operation).
     // It must not wait for this Control thread because every GC executes STW VM operations that only
     // the VM operation thread can execute. Therefore only record the request and return without waiting.
     svm_record_gc_request(cause);
