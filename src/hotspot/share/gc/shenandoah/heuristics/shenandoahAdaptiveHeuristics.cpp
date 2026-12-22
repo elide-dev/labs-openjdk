@@ -261,6 +261,29 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
     return true;
   }
 
+#ifdef SVM
+  // The soft maximum can be much larger than an isolate's working set.
+  // With default single-generation heuristics, try to reuse regions before
+  // touching the entire reservation. Never delay the usual adaptive triggers.
+  ShenandoahHeap* const heap = ShenandoahHeap::heap();
+  if (FLAG_IS_DEFAULT(ShenandoahGCHeuristics) && !heap->mode()->is_generational() && heap->min_capacity() < capacity) {
+    // Allocation counts include the last concurrent cycle and may exceed
+    // sampled usage. Allow half the estimated survivors in new allocations,
+    // with a floor of the minimum free reserve capped at 64 MiB.
+    const size_t used = _space_info->used();
+    const size_t retained = used - MIN2(used, allocated);
+    const size_t growth = MAX2(MIN2(min_threshold, 64 * M), retained / 2);
+    // Require five average cycle durations of mutator time between these
+    // discretionary cycles. Leave a caller's minimum heap alone.
+    if (used > heap->min_capacity() && allocated > growth &&
+        os::elapsedTime() - _last_cycle_end >= 5 * _gc_cycle_time_history->davg()) {
+      log_trigger("Allocated %zuK since last cycle, footprint target %zuK", allocated / K, growth / K);
+      accept_trigger_with_type(OTHER);
+      return true;
+    }
+  }
+#endif // SVM
+
   // Check if we need to learn a bit about the application
   const size_t max_learn = ShenandoahLearningSteps;
   if (_gc_times_learned < max_learn) {
