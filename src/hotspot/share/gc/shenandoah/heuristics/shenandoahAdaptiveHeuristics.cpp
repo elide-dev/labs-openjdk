@@ -266,13 +266,15 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
   // With default single-generation heuristics, try to reuse regions before
   // touching the entire reservation. Never delay the usual adaptive triggers.
   ShenandoahHeap* const heap = ShenandoahHeap::heap();
-  if (FLAG_IS_DEFAULT(ShenandoahGCHeuristics) && !heap->mode()->is_generational() && heap->min_capacity() < capacity) {
+  if (heap->svm_use_adaptive_footprint()) {
     // Allocation counts include the last concurrent cycle and may exceed
-    // sampled usage. Allow half the estimated survivors in new allocations,
-    // with a floor of the minimum free reserve capped at 64 MiB.
+    // sampled usage. Allow a turnover of the estimated live set plus a
+    // quarter for bursts. A smaller allowance can cause repeated marking
+    // before the previous generation of short-lived data dies. Use the
+    // minimum free reserve (capped at 64 MiB) as a floor for small live sets.
     const size_t used = _space_info->used();
     const size_t retained = used - MIN2(used, allocated);
-    const size_t growth = MAX2(MIN2(min_threshold, 64 * M), retained / 2);
+    const size_t growth = MAX2(MIN2(min_threshold, 64 * M), retained + retained / 4);
     // Require five average cycle durations of mutator time between these
     // discretionary cycles. Leave a caller's minimum heap alone.
     if (used > heap->min_capacity() && allocated > growth &&

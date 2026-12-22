@@ -589,6 +589,10 @@ void ShenandoahHeap::initialize_controller() {
 }
 
 #ifdef SVM
+bool ShenandoahHeap::svm_use_adaptive_footprint() const {
+  return FLAG_IS_DEFAULT(ShenandoahGCHeuristics) && strcmp(ShenandoahGCMode, "satb") == 0 && min_capacity() < soft_max_capacity();
+}
+
 void ShenandoahHeap::svm_start_controller() {
   _control_thread->svm_start();
   if (_control_thread->osthread() == nullptr) {

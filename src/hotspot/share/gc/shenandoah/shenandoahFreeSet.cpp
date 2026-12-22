@@ -891,7 +891,16 @@ void ShenandoahFreeSet::update_allocation_bias() {
                                - _partitions.leftmost(ShenandoahFreeSetPartitionId::Mutator));
     idx_t non_empty_on_right = (_partitions.rightmost(ShenandoahFreeSetPartitionId::Mutator)
                                 - _partitions.rightmost_empty(ShenandoahFreeSetPartitionId::Mutator));
-    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, (non_empty_on_right < non_empty_on_left));
+    bool from_left = non_empty_on_right < non_empty_on_left;
+#ifdef SVM
+    // On a tie, prefer the end used at startup and kept committed after
+    // shrinking. Otherwise the first collection can cause us to touch the
+    // opposite end of the reservation even with a stable live set.
+    if (non_empty_on_right == non_empty_on_left && _heap->svm_use_adaptive_footprint()) {
+      from_left = true;
+    }
+#endif // SVM
+    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, from_left);
     _alloc_bias_weight = INITIAL_ALLOC_BIAS_WEIGHT;
   }
 #ifdef SVM
