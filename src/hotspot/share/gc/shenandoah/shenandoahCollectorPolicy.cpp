@@ -59,6 +59,15 @@ void ShenandoahCollectorPolicy::record_collection_cause(GCCause::Cause cause) {
   _collection_cause_counts[cause]++;
 }
 
+uint ShenandoahCollectorPolicy::workers_for_concurrent_scan(uint normal) const {
+#ifdef SVM
+  if (_svm_recovery_cycles != 0) {
+    return ShenandoahHeap::heap()->workers()->created_workers();
+  }
+#endif
+  return normal;
+}
+
 void ShenandoahCollectorPolicy::record_alloc_failure_to_full() {
   _alloc_failure_full++;
 }
@@ -66,6 +75,18 @@ void ShenandoahCollectorPolicy::record_alloc_failure_to_full() {
 void ShenandoahCollectorPolicy::record_alloc_failure_to_degenerated(ShenandoahGC::ShenandoahDegenPoint point) {
   assert(point < ShenandoahGC::_DEGENERATED_LIMIT, "sanity");
   _alloc_failure_degenerated++;
+#ifdef SVM
+  // With one concurrent worker, a burst can repeatedly force the remaining
+  // heap scan into a safepoint. Borrow the existing pause workers for the next
+  // scans, then try the normal budget again after eight successful cycles.
+  if (ConcGCThreads == 1 && ParallelGCThreads > 1 &&
+      FLAG_IS_DEFAULT(ConcGCThreads) && FLAG_IS_DEFAULT(ParallelGCThreads) &&
+      !ShenandoahHeap::heap()->mode()->is_generational() && strcmp(ShenandoahGCHeuristics, "adaptive") == 0 &&
+      (point == ShenandoahGC::_degenerated_mark || point == ShenandoahGC::_degenerated_evac ||
+       point == ShenandoahGC::_degenerated_update_refs)) {
+    _svm_recovery_cycles = 8;
+  }
+#endif
   _degen_point_counts[point]++;
 }
 
@@ -75,6 +96,11 @@ void ShenandoahCollectorPolicy::record_degenerated_upgrade_to_full() {
 }
 
 void ShenandoahCollectorPolicy::record_success_concurrent(bool is_young, bool is_abbreviated) {
+#ifdef SVM
+  if (_svm_recovery_cycles != 0) {
+    _svm_recovery_cycles--;
+  }
+#endif
   update_young(is_young);
 
   reset_consecutive_degenerated_gcs();
