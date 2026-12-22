@@ -466,6 +466,38 @@ def _toolchain_supports_compiler_flag(toolchain, flag):
         return False
 
 
+def _lto_variables(target, *, validate=False):
+    """Use SVM's optional Linux LTO drivers for the matching libc only."""
+    if (target.os != 'linux' or target.libc not in ('glibc', 'musl') or target.variant
+            or _reachability_analysis_enabled()):
+        return {}
+    prefix = 'SVM_LTO_MUSL_' if target.libc == 'musl' else 'SVM_LTO_'
+    cc = mx.get_env(prefix + 'CC')
+    if not cc:
+        return {}
+    # Preserve the driver basename. Clang finds the matching sysroot from it.
+    directory, driver = os.path.split(cc)
+    version = driver[len('clang'):] if driver.startswith('clang-') else ''
+    cxx = cc + '++' if driver.endswith('clang') else os.path.join(directory, 'clang++' + version)
+    tools = {
+        'CC': cc,
+        'CXX': mx.get_env(prefix + 'CXX') or cxx,
+        'AR': mx.get_env(prefix + 'AR') or os.path.join(directory, 'llvm-ar' + version),
+    }
+    if validate:
+        for name, path in tools.items():
+            if not os.path.isabs(path) or not shutil.which(path):
+                mx.abort(f'{prefix}{name} requires an absolute executable path: {path}')
+        arch = 'x86_64' if target.arch == 'amd64' else 'aarch64'
+        abi = 'musl' if target.libc == 'musl' else 'gnu'
+        for driver in (cc, tools['CXX']):
+            triple = subprocess.check_output([driver, '-dumpmachine'], text=True).strip()
+            if not triple.startswith(arch + '-') or not triple.endswith('-linux-' + abi):
+                mx.abort(f'{driver} targets {triple}, expected {target.name}')
+    tools['ROOT'] = os.path.dirname(directory)
+    return {'GC_LTO_' + key: shlex.quote(path).replace('$', '$$') for key, path in tools.items()}
+
+
 class HotspotNativeProject(mx_native.NinjaProject):
     def __init__(self, suite, name, deps, workingSets, subDir, **kwargs):
         d = os.path.join(suite.dir, subDir, name)
@@ -490,7 +522,11 @@ class HotspotNativeProject(mx_native.NinjaProject):
         with mx_native.NinjaManifestGenerator(self, output_dir, filename, toolchain=task.toolchain) as gen:
             gen.comment("Toolchain configuration")
             gen.include(os.path.join(task.toolchain.get_path(), 'toolchain.ninja'))
-            config = _TargetBuildConfig(task.toolchain.spec.target)
+            target = task.toolchain.spec.target
+            config = _TargetBuildConfig(target)
+            lto = _lto_variables(target, validate=True)
+            if lto:
+                gen.variables(**lto)
 
             if config.platform == 'linux' and _toolchain_supports_compiler_flag(task.toolchain, '-fno-lifetime-dse'):
                 config.compiler_flags += ['-fno-lifetime-dse']
@@ -510,16 +546,29 @@ class HotspotNativeProject(mx_native.NinjaProject):
                     for debug_level in config.DEBUG_LEVELS:
                         for target_file_format in config.TARGET_FILE_FORMATS:
                             cflags = config.compiler_flags_for(gc, debug_level, target_file_format, reference_mode_defines)
+                            cpp_vars = {'cflags': cflags}
+                            asm_vars = {'cflags': cflags}
+                            ar_vars = {}
+                            if lto and debug_level == 'product' and target_file_format == 'a':
+                                # Override only these Ninja edges. Keep assembly native, and keep machine code
+                                # alongside the C++ bitcode so ordinary linkers can use the same archive.
+                                cpp_vars.update(CXX='$GC_LTO_CXX', CXXFLAGS=[
+                                    '-flto=thin', '-ffat-lto-objects', '-ffunction-sections', '-fdata-sections',
+                                    '-gline-tables-only', '-fdebug-compilation-dir=.',
+                                    '-fdebug-prefix-map="$project"=src/hotspot', '-fdebug-prefix-map=$GC_LTO_ROOT=toolchain',
+                                ])
+                                asm_vars.update(CC='$GC_LTO_CC')
+                                ar_vars.update(AR='$GC_LTO_AR')
                             object_files = []
                             for source_file in cpp_sources:
                                 object_file = config.object_file(gc, source_file, debug_level, reference_mode, target_file_format)
-                                object_files += gen.n.build(object_file, 'cxx', f'$project/{source_file}', variables={'cflags': cflags})
+                                object_files += gen.n.build(object_file, 'cxx', f'$project/{source_file}', variables=cpp_vars)
                             for source_file in asm_sources:
                                 object_file = config.object_file(gc, source_file, debug_level, reference_mode, target_file_format)
-                                object_files += gen.n.build(object_file, 'asm', f'$project/{source_file}', variables={'cflags': cflags})
+                                object_files += gen.n.build(object_file, 'asm', f'$project/{source_file}', variables=asm_vars)
                             target_file = config.target_file(gc, debug_level, reference_mode, target_file_format)
                             if target_file_format == 'a':
-                                gen.ar(target_file, object_files)
+                                gen.n.build(target_file, 'ar', object_files, variables=ar_vars)
                             else:
                                 gen.n.build(target_file, 'linkxx', object_files, variables={
                                     'ldflags': config.shared_library_linker_flags_for(target_file),
@@ -577,11 +626,20 @@ class HotspotNativeBuildTask(mx_native.NinjaBuildTask):
         manifest = os.path.join(self.out_dir, 'build.ninja')
         try:
             with open(manifest, encoding='utf-8') as fp:
-                manifest_has_reachability_analysis = '.reachability.map' in fp.read()
+                content = fp.read()
         except FileNotFoundError:
-            manifest_has_reachability_analysis = False
-        if manifest_has_reachability_analysis != _reachability_analysis_enabled():
             return None
+        if ('.reachability.map' in content) != _reachability_analysis_enabled():
+            return None
+        # Recreate the manifest if a cached build switches LTO on, off, or to another driver.
+        lto = _lto_variables(self.toolchain.spec.target)
+        if bool(lto) != ('GC_LTO_CC =' in content):
+            return None
+        if lto:
+            # Ninja wraps long driver paths across multiple lines.
+            header = re.sub(r'\$\n[ \t]+', '', content.partition('\nincludes =')[0])
+            if any(f'{key} = {value}\n' not in header for key, value in lto.items()):
+                return None
         return mx.TimeStampFile.newest(os.path.join(self.out_dir, r) for r in self.subject.get_results(self.toolchain.spec.target.libc == 'cosmo'))
 
 
