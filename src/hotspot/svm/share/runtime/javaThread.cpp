@@ -146,7 +146,11 @@ JavaThread::~JavaThread() {
 
 void JavaThread::initialize() {
   // NOTE (chaeubl): see attach_current_thread(...) and Threads::add(...)
-  os::create_attached_thread(this);
+  // Threads::create_vm has already attached the main thread via Thread::set_as_starting_thread.
+  // Attaching it again would overwrite the OSThread that Thread::~Thread owns.
+  if (osthread() == nullptr) {
+    os::create_attached_thread(this);
+  }
   BarrierSet::barrier_set()->on_thread_attach(this);
   initialize_tlab();
 }

@@ -73,6 +73,18 @@ bool ShenandoahCompactHeuristics::should_start_gc() {
   }
 
   size_t bytes_allocated = _space_info->bytes_allocated_since_gc_start();
+#ifdef SVM
+  // A large ergonomic heap limit should not make compact wait for hundreds of
+  // MiB of garbage on a short run. Allow one turnover of the retained space,
+  // with a floor for small heaps. Keep the percentage as an upper bound and
+  // honor explicit thresholds and fixed-size heaps.
+  ShenandoahHeap* const heap = ShenandoahHeap::heap();
+  if (FLAG_IS_ERGO(ShenandoahAllocationThreshold) && heap->min_capacity() < capacity) {
+    const size_t used = _space_info->used();
+    const size_t retained = used - MIN2(used, bytes_allocated);
+    threshold_bytes_allocated = MIN2(threshold_bytes_allocated, MAX2(64 * M, retained));
+  }
+#endif // SVM
   if (bytes_allocated > threshold_bytes_allocated) {
     log_trigger("Allocated since last cycle (%zu%s) is larger than allocation threshold (%zu%s)",
                 byte_size_in_proper_unit(bytes_allocated),           proper_unit_for_byte_size(bytes_allocated),

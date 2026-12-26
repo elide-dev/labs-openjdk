@@ -303,6 +303,7 @@ void WatcherThread::run() {
     }
   }
 
+#ifndef SVM
   // Signal that it is terminated
   {
     MutexLocker mu(Terminator_lock, Mutex::_no_safepoint_check_flag);
@@ -310,13 +311,35 @@ void WatcherThread::run() {
     _watcher_thread = nullptr;
     Terminator_lock->notify_all();
   }
+#endif // !SVM
 }
+
+#ifdef SVM
+// Keep the completion signal outside the object reclaimed by the waiting thread.
+static Semaphore& watcher_stopped() {
+  static Semaphore stopped;
+  return stopped;
+}
+
+void WatcherThread::post_run() {
+  NonJavaThread::post_run();
+  // The thread has left the iterator list and cleared its TLS. Do not touch it after signaling.
+  watcher_stopped().signal();
+}
+#endif // SVM
 
 void WatcherThread::start() {
   MonitorLocker ml(PeriodicTask_lock SVM_ONLY(COMMA Mutex::_no_safepoint_check_flag));
   _should_terminate = false;
   // Create the single instance of WatcherThread
+#ifdef SVM
+  WatcherThread* watcher = new WatcherThread();
+  if (watcher_thread() == nullptr) {
+    delete watcher;  // OS thread creation failed.
+  }
+#else
   new WatcherThread();
+#endif // SVM
 }
 
 void WatcherThread::run_all_tasks() {
@@ -336,15 +359,31 @@ void WatcherThread::stop() {
     if (watcher != nullptr) {
       // unpark the WatcherThread so it can see that it should terminate
       watcher->unpark();
+#ifdef SVM
+    } else {
+      return;
+#endif // SVM
     }
   }
 
+#ifdef SVM
+  watcher_stopped().wait();
+  WatcherThread* stopped;
+  {
+    // PeriodicTask::enroll also uses this lock to find and wake the watcher.
+    MutexLocker ml(PeriodicTask_lock, Mutex::_no_safepoint_check_flag);
+    stopped = _watcher_thread;
+    _watcher_thread = nullptr;
+  }
+  delete stopped;
+#else
   MonitorLocker mu(Terminator_lock SVM_ONLY(COMMA Mutex::_no_safepoint_check_flag));
 
   while (watcher_thread() != nullptr) {
     // This wait should make safepoint checks and wait without a timeout.
     mu.wait(0);
   }
+#endif // SVM
 }
 
 void WatcherThread::unpark() {
