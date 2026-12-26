@@ -2733,6 +2733,15 @@ void ShenandoahHeap::stop() {
   if (_uncommit_thread != nullptr) {
     _uncommit_thread->stop();
   }
+
+#ifdef SVM
+  // Regions are placement-constructed in bulk storage and never individually destroyed.
+  // With code installation and GC stopped, release their separately allocated tables.
+  const size_t limit = svm_materialized_regions();
+  for (size_t i = 0; i < limit; i++) {
+    _regions[i]->release_code_roots_at_shutdown();
+  }
+#endif // SVM
 }
 
 #ifndef SVM
