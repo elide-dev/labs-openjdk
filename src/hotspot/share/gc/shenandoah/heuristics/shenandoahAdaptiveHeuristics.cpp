@@ -281,8 +281,15 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
     // retained objects, allow earlier reuse of contiguous regions. Still give
     // mutators one cycle duration and respect the caller's minimum heap.
     const bool tail_pressure = waste > min_threshold && waste > retained;
-    const double min_interval = (tail_pressure ? 1 : 5) * _gc_cycle_time_history->davg();
-    if (used > heap->min_capacity() && allocated > growth &&
+    // A slow first mark must not allow many turnovers of a small live
+    // set before the next cycle. Even then reserve one cycle for mutators.
+    const bool burst = allocated / 3 >= growth;
+    const double min_interval = (tail_pressure || burst ? 1 : 5) * _gc_cycle_time_history->davg();
+    // used() measures the collected heap. The reservation also includes
+    // the image heap and metaspace, which must not delay the first cycle.
+    const size_t reserved = SVMGlobalData::image_heap_and_metaspace_size();
+    const size_t minimum = heap->min_capacity() - MIN2(reserved, heap->min_capacity());
+    if (used > minimum && allocated > growth &&
         os::elapsedTime() - _last_cycle_end >= min_interval) {
       log_trigger("Allocated %zuK since last cycle, footprint target %zuK, humongous waste %zuK", allocated / K, growth / K, waste / K);
       accept_trigger_with_type(OTHER);
