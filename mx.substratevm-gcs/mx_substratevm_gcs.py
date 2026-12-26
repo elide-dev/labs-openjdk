@@ -557,6 +557,9 @@ class HotspotNativeProject(mx_native.NinjaProject):
                                     '-gline-tables-only', '-fdebug-compilation-dir=.',
                                     '-fdebug-prefix-map="$project"=src/hotspot', '-fdebug-prefix-map=$GC_LTO_ROOT=toolchain',
                                 ])
+                                # Compress native line tables without removing source locations or changing the ThinLTO input.
+                                if gc.name == 'genshen':
+                                    cpp_vars['CXXFLAGS'].append('-gz=zlib')
                                 asm_vars.update(CC='$GC_LTO_CC')
                                 ar_vars.update(AR='$GC_LTO_AR')
                             object_files = []
