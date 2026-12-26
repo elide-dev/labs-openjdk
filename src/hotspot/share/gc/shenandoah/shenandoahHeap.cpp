@@ -115,6 +115,16 @@
 
 namespace svm_gc {
 
+#if defined(SVM) && defined(__linux__)
+// Sanitized applications can link the same collector archive as ordinary images.
+extern "C" void __lsan_register_root_region(const void*, size_t) __attribute__((weak));
+extern "C" void __lsan_unregister_root_region(const void*, size_t) __attribute__((weak));
+
+static bool has_lsan_root_regions() {
+  return __lsan_register_root_region != nullptr && __lsan_unregister_root_region != nullptr;
+}
+#endif
+
 class ShenandoahPretouchHeapTask : public WorkerTask {
 private:
   ShenandoahRegionIterator _regions;
@@ -447,6 +457,13 @@ jint ShenandoahHeap::initialize() {
   _affiliations = MmapArrayAllocator<uint8_t>::allocate(_num_regions, mtGC);
   _region_storage = region_storage.base();
   _region_storage_stride = region_align;
+#ifdef __linux__
+  // Standalone images can exit with a live isolate. LeakSanitizer cannot otherwise
+  // follow code root table owners in these mmap-backed region descriptors.
+  if (has_lsan_root_regions()) {
+    __lsan_register_root_region(_region_storage, region_storage_size_orig);
+  }
+#endif
 #endif // !SVM
 
   {
@@ -589,6 +606,10 @@ void ShenandoahHeap::initialize_controller() {
 }
 
 #ifdef SVM
+bool ShenandoahHeap::svm_use_adaptive_footprint() const {
+  return FLAG_IS_DEFAULT(ShenandoahGCHeuristics) && strcmp(ShenandoahGCMode, "satb") == 0 && min_capacity() < soft_max_capacity();
+}
+
 void ShenandoahHeap::svm_start_controller() {
   _control_thread->svm_start();
   if (_control_thread->osthread() == nullptr) {
@@ -2729,6 +2750,20 @@ void ShenandoahHeap::stop() {
   if (_uncommit_thread != nullptr) {
     _uncommit_thread->stop();
   }
+
+#ifdef SVM
+  // Regions are placement-constructed in bulk storage and never individually destroyed.
+  // With code installation and GC stopped, release their separately allocated tables.
+  const size_t limit = svm_materialized_regions();
+  for (size_t i = 0; i < limit; i++) {
+    _regions[i]->release_code_roots_at_shutdown();
+  }
+#ifdef __linux__
+  if (has_lsan_root_regions()) {
+    __lsan_unregister_root_region(_region_storage, _region_storage_stride * _num_regions);
+  }
+#endif
+#endif // SVM
 }
 
 #ifndef SVM

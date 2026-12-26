@@ -27,6 +27,20 @@ The static library used by native-image depends on whether compressed references
 - `libg1gc-cr.a` or `g1gc-cr.lib`: used if references are compressed
 - `libg1gc-ur.a` or `g1gc-ur.lib`: used if references are uncompressed
 
+### Building Linux Static Libraries With ThinLTO
+
+Set `SVM_LTO_CC` to the absolute path of the glibc Clang driver before you run `mx build` on Linux AMD64 or AArch64.
+On Linux AMD64, set `SVM_LTO_MUSL_CC` independently to the musl driver, such as _x86_64-unknown-linux-musl-clang_.
+Each driver must select the correct target and sysroot.
+The build looks for the corresponding `clang++` and `llvm-ar` alongside each driver.
+You can override these paths with `SVM_LTO_CXX` and `SVM_LTO_AR` for glibc, or `SVM_LTO_MUSL_CXX` and `SVM_LTO_MUSL_AR` for musl.
+
+Both reference modes of the G1 and Shenandoah static product libraries then include ThinLTO bitcode and native machine code in each C++ object.
+Assembly files still produce native objects only.
+Ordinary links use the native code.
+To use the bitcode, link with a compatible Clang and LLD using `-flto=thin -ffat-lto-objects -fuse-ld=lld`.
+Leave either driver variable unset to keep the default toolchain for that libc.
+
 ### Building Shenandoah for Cosmopolitan
 
 On Linux AMD64, install the Cosmopolitan 5.1 add-on for Elide toolchain 2026.12.3.

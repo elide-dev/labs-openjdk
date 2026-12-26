@@ -311,6 +311,7 @@ public:
   bool code_roots_contains(nmethod* nm) { return _code_roots.contains(nm); }
   bool has_code_roots()                 { return !_code_roots.is_empty(); }
   void clear_code_roots();
+  void release_code_roots_at_shutdown() { _code_roots.release_at_shutdown(); }
 #endif // !SVM
 
   inline bool is_young() const;

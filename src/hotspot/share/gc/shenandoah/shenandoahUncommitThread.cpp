@@ -22,6 +22,7 @@
  *
  */
 
+#include "gc/shenandoah/shenandoahCollectorPolicy.hpp"
 #include "gc/shenandoah/shenandoahHeap.inline.hpp"
 #include "gc/shenandoah/shenandoahHeapRegion.hpp"
 #include "gc/shenandoah/shenandoahUncommitThread.hpp"
@@ -166,25 +167,26 @@ void ShenandoahUncommitThread::uncommit(double shrink_before, size_t shrink_unti
                elapsed * MILLIUNITS);
 }
 
-size_t ShenandoahUncommitThread::do_uncommit_work(double shrink_before, size_t shrink_until) const {
+template <typename CanUncommit>
+static size_t uncommit_empty_regions(ShenandoahHeap* heap, double shrink_before, size_t shrink_until, CanUncommit can_uncommit) {
   size_t count = 0;
   // Application allocates from the beginning of the heap, and GC allocates at
   // the end of it. It is more efficient to uncommit from the end, so that applications
   // could enjoy the near committed regions. GC allocations are much less frequent,
   // and therefore can accept the committing costs.
   // Virgin regions are uncommitted (see ShenandoahHeap::_materialized_regions).
-  for (size_t i = NOT_SVM(_heap->num_regions()) SVM_ONLY(_heap->svm_materialized_regions()); i > 0; i--) {
-    if (!is_uncommit_allowed()) {
+  for (size_t i = NOT_SVM(heap->num_regions()) SVM_ONLY(heap->svm_materialized_regions()); i > 0; i--) {
+    if (!can_uncommit()) {
       // GC wants to start, so the uncommit operation must stop
       break;
     }
 
-    ShenandoahHeapRegion* r = _heap->get_region(i - 1);
+    ShenandoahHeapRegion* r = heap->get_region(i - 1);
     if (r->is_empty_committed() && (r->empty_time() < shrink_before)) {
       SuspendibleThreadSetJoiner sts_joiner;
-      ShenandoahHeapLocker heap_locker(_heap->lock());
+      ShenandoahHeapLocker heap_locker(heap->lock());
       if (r->is_empty_committed()) {
-        if (_heap->committed() < shrink_until + ShenandoahHeapRegion::region_size_bytes()) {
+        if (heap->committed() < shrink_until + ShenandoahHeapRegion::region_size_bytes()) {
           // We have uncommitted enough regions to hit the target heap committed size
           break;
         }
@@ -198,6 +200,26 @@ size_t ShenandoahUncommitThread::do_uncommit_work(double shrink_before, size_t s
   return count;
 }
 
+size_t ShenandoahUncommitThread::do_uncommit_work(double shrink_before, size_t shrink_until) const {
+  return uncommit_empty_regions(_heap, shrink_before, shrink_until, [this]() { return is_uncommit_allowed(); });
+}
+
+#ifdef SVM
+// Native Image omits the uncommit thread. Use the same region and bitmap
+// protocol on the controller after a successful explicit GC, before it can
+// start the next bitmap reset. Stop promptly on allocation failure or shutdown.
+void ShenandoahHeap::svm_uncommit_after_explicit_gc(GCCause::Cause cause) {
+  if (!ShenandoahUncommit || !ShenandoahCollectorPolicy::is_explicit_gc(cause) ||
+      !_gc_state.is_clear() || _uncommit_thread != nullptr || committed() <= min_capacity()) {
+    return;
+  }
+  const size_t count = uncommit_empty_regions(this, os::elapsedTime(), min_capacity(), [this]() { return !cancelled_gc(); });
+  if (count != 0) {
+    notify_heap_changed();
+    log_info(gc)("Uncommitted %zu regions after explicit GC", count);
+  }
+}
+#endif // SVM
 
 void ShenandoahUncommitThread::stop_service() {
   MonitorLocker locker(&_uncommit_lock, Mutex::_safepoint_check_flag);

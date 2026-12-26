@@ -27,6 +27,10 @@
 #include "gc/shenandoah/shenandoahSATBMarkQueueSet.hpp"
 #include "gc/shenandoah/shenandoahThreadLocalData.hpp"
 
+#ifdef SVM
+#include "svmHeapAddressSpace.hpp"
+#endif // SVM
+
 namespace svm_gc {
 
 ShenandoahSATBMarkQueueSet::ShenandoahSATBMarkQueueSet(BufferNode::Allocator* allocator) :
@@ -46,6 +50,14 @@ public:
   // Return true if entry should be filtered out (removed), false if
   // it should be retained.
   bool operator()(const void* entry) const {
+#ifdef SVM
+    // Image heap and metaspace objects are always live. The marker skips them,
+    // so they never acquire mark bits. Retaining them here can keep asking for
+    // another global SATB flush even when there is nothing left to trace.
+    if (SVMHeapAddressSpace::is_in_image_heap_or_metaspace(entry)) {
+      return true;
+    }
+#endif // SVM
     return !_heap->requires_marking(entry);
   }
 };

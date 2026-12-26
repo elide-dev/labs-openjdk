@@ -44,6 +44,10 @@ private:
   // Written by control thread, read by mutators
   volatile size_t _success_full_gcs;
   uint _consecutive_degenerated_gcs;
+#ifdef SVM
+  // Only the non-generational control thread sets and consumes this budget.
+  uint _svm_recovery_cycles = 0;
+#endif
   uint _consecutive_degenerated_gcs_without_progress;
   volatile size_t _consecutive_young_gcs;
   size_t _mixed_gcs;
@@ -78,6 +82,8 @@ public:
   static constexpr size_t GENERATIONAL_CONSECUTIVE_BAD_DEGEN_PROGRESS_THRESHOLD = 2;
 
   ShenandoahCollectorPolicy();
+
+  uint workers_for_concurrent_scan(uint normal) const;
 
   void record_mixed_cycle();
   void record_success_old();
