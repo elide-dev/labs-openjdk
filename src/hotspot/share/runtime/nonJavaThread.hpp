@@ -112,6 +112,9 @@ class WatcherThread: public NonJavaThread {
   friend class VMStructs;
  protected:
   virtual void run();
+#ifdef SVM
+  virtual void post_run() override;
+#endif // SVM
 
  private:
   static WatcherThread* _watcher_thread;
@@ -123,10 +126,12 @@ class WatcherThread: public NonJavaThread {
   // Constructor
   WatcherThread();
 
+#ifndef SVM
   // No destruction allowed
   ~WatcherThread() {
     guarantee(false, "WatcherThread deletion must fix the race with VM termination");
   }
+#endif // !SVM
 
   // Tester
   bool is_Watcher_thread() const                 { return true; }
