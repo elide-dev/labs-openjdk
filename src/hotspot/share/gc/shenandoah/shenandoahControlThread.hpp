@@ -52,6 +52,9 @@ private:
 
   // This lock is used to coordinate waking up the control thread
   Monitor _control_lock;
+#ifdef SVM
+  bool _svm_refill_pending = false;
+#endif // SVM
 
 public:
   ShenandoahControlThread();
@@ -62,6 +65,7 @@ public:
   void request_gc(GCCause::Cause cause) override;
 
 #ifdef SVM
+  void svm_wait_for_refill();
   void svm_record_gc_request(GCCause::Cause cause) override { notify_control_thread(cause); }
 #endif // SVM
 

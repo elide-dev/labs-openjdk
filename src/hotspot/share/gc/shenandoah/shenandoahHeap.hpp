@@ -284,7 +284,7 @@ public:
   void assert_gc_workers(uint nworker) NOT_DEBUG_RETURN;
 #ifdef SVM
   // Creates the GC workers if they don't exist yet. Called by the control thread before every GC cycle.
-  void svm_ensure_workers_created();
+  void svm_ensure_workers_created(bool gradual = false);
 
 private:
   // The control thread (and the regulator thread of the generational mode) and the WatcherThread are not
@@ -309,9 +309,23 @@ private:
   static const size_t SvmGCThreadsAllocThresholdDivisor = 32;
   static const jlong SvmGCThreadsStartDelayMillis = 1000;
 
+  volatile bool _svm_defer_vm_thread;
   volatile int _svm_gc_threads_state;
   size_t _svm_gc_threads_alloc_threshold;
   jlong _svm_gc_threads_start_deadline;
+
+  // Compiler threads publish hints. Only the single-generation controller
+  // samples them and owns the timestamps. No target or engine is retained.
+  volatile size_t _svm_truffle_requests = 0;
+  volatile size_t _svm_truffle_completions = 0;
+  volatile size_t _svm_code_installs = 0;
+  size_t _svm_sampled_requests = 0;
+  size_t _svm_sampled_completions = 0;
+  size_t _svm_sampled_installs = 0;
+  double _svm_last_compile_request = 0;
+  double _svm_last_compile_completion = 0;
+  double _svm_last_code_install = 0;
+  volatile uint _svm_trace_workers = 0;
 
   void svm_start_gc_threads();
   void svm_start_gc_threads_after_allocation();
@@ -320,6 +334,10 @@ protected:
   virtual void svm_start_controller();
 
 public:
+  // Opt in before exposing the isolate to other mutators. Only newer
+  // Native Images retry a failed bootstrap allocation after thread startup.
+  void svm_defer_vm_thread(bool defer) { Atomic::release_store(&_svm_defer_vm_thread, defer); }
+
   inline bool svm_are_gc_threads_started() const {
     return Atomic::load_acquire(&_svm_gc_threads_state) == svm_gc_threads_started;
   }
@@ -609,11 +627,23 @@ public:
   void notify_explicit_gc_requested();
 
 #ifdef SVM
-  // Default adaptive single-generation isolates with a variable heap.
+  static bool svm_is_adaptive();
+  bool svm_refill_pressure(size_t& allocated, size_t& target) const;
+  void svm_notify_truffle_compilation() { Atomic::inc(&_svm_truffle_requests); }
+  void svm_notify_truffle_compilation_finished() { Atomic::inc(&_svm_truffle_completions); }
+  void svm_sample_truffle_activity();
+  void svm_plan_truffle_workers(bool automatic);
+  uint svm_trace_workers() const { return Atomic::load(&_svm_trace_workers); }
+  bool svm_truffle_quiet(double now) const;
+  static bool svm_stw_evacuation();
+  static bool svm_satb_mode();
+
+  // Adaptive single-generation isolates with a variable heap.
   bool svm_use_adaptive_footprint() const;
 
   // Return empty regions before publishing a successful explicit collection.
   void svm_uncommit_after_explicit_gc(GCCause::Cause cause);
+  void svm_uncommit_idle_regions(size_t allocation_limit);
 #endif // SVM
 
 private:

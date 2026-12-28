@@ -64,6 +64,60 @@ ShenandoahMark::ShenandoahMark(ShenandoahGeneration* generation) :
   _old_gen_task_queues(generation->old_gen_task_queues()) {
 }
 
+#ifdef SVM
+// In the adaptive STW mark loop a newly marked primitive array has no work
+// beyond counting its live words. Handle it on the discovering worker before
+// publishing a task. Root scans do not yet have a worker liveness cache.
+class ShenandoahSVMMarkRefsClosure : public ShenandoahMarkRefsSuperClosure {
+  ShenandoahMark* const _mark;
+  ShenandoahLiveData* const _live_data;
+  const uint _worker_id;
+  const uintptr_t _first_collected;
+
+public:
+  ShenandoahSVMMarkRefsClosure(ShenandoahMark* mark, ShenandoahObjToScanQueue* q, ShenandoahReferenceProcessor* rp,
+                               ShenandoahLiveData* live_data, uint worker_id) :
+    ShenandoahMarkRefsSuperClosure(q, rp, nullptr),
+    _mark(mark), _live_data(live_data), _worker_id(worker_id),
+    _first_collected(((uintptr_t)SVMIsolateData::_open_image_heap_end_addr -
+                      (uintptr_t)CompressedOops::base()) >> CompressedOops::shift()) {}
+
+  void do_oop(narrowOop* p) override {
+    // As in try_scan_image_roots, null, metaspace and image references all
+    // precede the collected heap in the compressed encoding.
+    const narrowOop raw = RawAccess<>::oop_load(p);
+    if ((uintptr_t)raw < _first_collected) {
+      assert(CompressedOops::is_null(raw) ||
+             SVMHeapAddressSpace::is_image_heap_or_metaspace_object(CompressedOops::decode_not_null(raw)),
+             "skipped a collected heap reference");
+      return;
+    }
+
+    oop obj = CompressedOops::decode_not_null(raw);
+    assert(!SVMHeapAddressSpace::is_image_heap_or_metaspace_object(obj), "expected a collected heap reference");
+    shenandoah_assert_not_forwarded(p, obj);
+    shenandoah_assert_not_in_cset_except(p, obj, _heap->cancelled_gc());
+    ShenandoahMark::mark_ref(this, _mark_context, is_weak(), obj);
+    shenandoah_assert_marked(p, obj);
+  }
+
+  void do_oop(oop* p) override { ShenandoahMark::mark_non_generational_ref(p, this, _mark_context, is_weak()); }
+
+  bool push(ShenandoahMarkTask task) {
+    assert(task.is_not_chunked(), "only newly marked objects");
+    oop obj = task.obj();
+    if (obj->is_typeArray()) {
+      // A weak-to-strong upgrade has already been counted by the first mark.
+      if (task.count_liveness()) {
+        _mark->count_liveness<NON_GEN>(_live_data, obj, _worker_id);
+      }
+      return true;
+    }
+    return _queue->push(task);
+  }
+};
+#endif // SVM
+
 template <ShenandoahGenerationType GENERATION, bool CANCELLABLE, StringDedupMode STRING_DEDUP>
 void ShenandoahMark::mark_loop_prework(uint w, TaskTerminator *t, ShenandoahReferenceProcessor *rp, StringDedup::Requests* const req, bool update_refs) {
   ShenandoahObjToScanQueue* q = get_queue(w);
@@ -78,6 +132,12 @@ void ShenandoahMark::mark_loop_prework(uint w, TaskTerminator *t, ShenandoahRefe
     using Closure = ShenandoahMarkUpdateRefsClosure<GENERATION>;
     Closure cl(q, rp, old_q);
     mark_loop_work<Closure, GENERATION, CANCELLABLE, STRING_DEDUP>(&cl, ld, w, t, req);
+#ifdef SVM
+  } else if (GENERATION == NON_GEN && !CANCELLABLE && STRING_DEDUP == NO_DEDUP &&
+             heap->is_degenerated_gc_in_progress() && ShenandoahHeap::svm_is_adaptive()) {
+    ShenandoahSVMMarkRefsClosure cl(this, q, rp, ld, w);
+    mark_loop_work<ShenandoahSVMMarkRefsClosure, GENERATION, CANCELLABLE, STRING_DEDUP>(&cl, ld, w, t, req);
+#endif // SVM
   } else {
     using Closure = ShenandoahMarkRefsClosure<GENERATION>;
     Closure cl(q, rp, old_q);

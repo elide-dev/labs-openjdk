@@ -24,6 +24,9 @@
 
 
 #include "gc/shared/gc_globals.hpp"
+#ifdef SVM
+#include "gc/shenandoah/shenandoahHeap.inline.hpp"
+#endif // SVM
 #include "gc/shenandoah/shenandoahWorkerPolicy.hpp"
 
 namespace svm_gc {
@@ -61,6 +64,12 @@ uint ShenandoahWorkerPolicy::calc_workers_for_fullgc() {
 }
 
 uint ShenandoahWorkerPolicy::calc_workers_for_stw_degenerated() {
+#ifdef SVM
+  const uint workers = ShenandoahHeap::heap()->svm_trace_workers();
+  if (workers != 0) {
+    return workers;
+  }
+#endif // SVM
   return ParallelGCThreads;
 }
 

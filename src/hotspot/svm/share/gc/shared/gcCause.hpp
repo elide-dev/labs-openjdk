@@ -75,6 +75,7 @@ class GCCause : public AllStatic {
     _metadata_GC_clear_soft_refs,
     _full_gc_alot,
 
+    _shenandoah_adaptive_svm,
     _last_gc_cause
   };
 

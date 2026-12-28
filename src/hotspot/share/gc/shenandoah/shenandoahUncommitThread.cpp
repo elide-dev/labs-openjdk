@@ -30,6 +30,10 @@
 #include "runtime/mutexLocker.hpp"
 #include "utilities/events.hpp"
 
+#if defined(SVM) && defined(__linux__) && defined(__GNUC__)
+#include "gc/shared/workerUtils.hpp"
+#endif
+
 namespace svm_gc {
 
 ShenandoahUncommitThread::ShenandoahUncommitThread(ShenandoahHeap* heap)
@@ -206,7 +210,7 @@ size_t ShenandoahUncommitThread::do_uncommit_work(double shrink_before, size_t s
 
 #ifdef SVM
 // Native Image omits the uncommit thread. Use the same region and bitmap
-// protocol on the controller after a successful explicit GC, before it can
+// protocol on the controller between cycles, before it can
 // start the next bitmap reset. Stop promptly on allocation failure or shutdown.
 void ShenandoahHeap::svm_uncommit_after_explicit_gc(GCCause::Cause cause) {
   if (!ShenandoahUncommit || !ShenandoahCollectorPolicy::is_explicit_gc(cause) ||
@@ -218,6 +222,60 @@ void ShenandoahHeap::svm_uncommit_after_explicit_gc(GCCause::Cause cause) {
     notify_heap_changed();
     log_info(gc)("Uncommitted %zu regions after explicit GC", count);
   }
+}
+
+#if defined(__linux__) && defined(__GNUC__)
+// Optional ELF reference. A Native Image executable can use the host's
+// mimalloc without adding a dependency for images using the system allocator.
+// mi_collect acts on the calling thread. Never change process-wide options.
+extern "C" void mi_collect(bool force) __attribute__((weak));
+
+class ShenandoahCollectIdleWorkerTask : public WorkerTask {
+  WorkerThreadsBarrierSync _owners;
+
+public:
+  explicit ShenandoahCollectIdleWorkerTask(uint count) : WorkerTask("Shenandoah Idle Native Memory") {
+    _owners.set_n_workers(count);
+  }
+
+  void work(uint worker_id) override {
+    mi_collect(true);
+    // A fast worker could otherwise take another dispatch ticket, leaving
+    // another thread's heap untouched. Wait until each owner has collected.
+    _owners.enter();
+  }
+};
+#endif
+
+// The single-generation controller is the sole initiator of bitmap resets. Release only
+// empty regions and yield to renewed demand, even in the middle of a scan.
+void ShenandoahHeap::svm_uncommit_idle_regions(size_t allocation_limit) {
+  if (!ShenandoahUncommit || !_gc_state.is_clear() || _uncommit_thread != nullptr) {
+    return;
+  }
+  if (committed() > min_capacity()) {
+    const size_t count = uncommit_empty_regions(this, os::elapsedTime(), min_capacity(), [this, allocation_limit]() {
+      return !cancelled_gc() && global_generation()->bytes_allocated_since_gc_start() <= allocation_limit;
+    });
+    if (count != 0) {
+      notify_heap_changed();
+      log_info(gc)("Uncommitted %zu regions after idle period", count);
+    }
+  }
+#if defined(__linux__) && defined(__GNUC__)
+  // The controller dispatches workers between cycles, outside the heap
+  // lock and the pause. Do not create a pool for a short-lived isolate.
+  if (svm_is_adaptive() && mi_collect != nullptr && !cancelled_gc() &&
+      global_generation()->bytes_allocated_since_gc_start() <= allocation_limit) {
+    const uint count = workers()->created_workers();
+    if (count != 0) {
+      ShenandoahCollectIdleWorkerTask task(count);
+      workers()->run_task(&task, count);
+    }
+    mi_collect(true);
+    log_info(gc)("Collected idle mimalloc heaps on controller and %u workers", count);
+  }
+#endif
 }
 #endif // SVM
 

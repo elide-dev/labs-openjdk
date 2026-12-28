@@ -104,10 +104,19 @@ private:
   template <ShenandoahGenerationType GENERATION>
   static bool in_generation(ShenandoahHeap* const heap, oop obj);
 
+#ifdef SVM
+  friend class ShenandoahSVMMarkRefsClosure;
+  template <class T, class Queue>
+  static void mark_non_generational_ref(T *p, Queue* q, ShenandoahMarkingContext* const mark_context, bool weak);
+
+  template <class Queue>
+  static void mark_ref(Queue* q,
+#else
   template <class T>
   static void mark_non_generational_ref(T *p, ShenandoahObjToScanQueue* q, ShenandoahMarkingContext* const mark_context, bool weak);
 
   static void mark_ref(ShenandoahObjToScanQueue* q,
+#endif // SVM
                        ShenandoahMarkingContext* const mark_context,
                        bool weak, oop obj);
 

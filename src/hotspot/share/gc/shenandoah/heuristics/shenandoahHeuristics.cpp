@@ -73,8 +73,10 @@ ShenandoahHeuristics::ShenandoahHeuristics(ShenandoahSpaceInfo* space_info) :
     _region_data[i].clear();
   }
 #else
-  // Zero-filled memory, which is what RegionData::clear() writes, that is only touched when it is used.
-  _region_data = MmapArrayAllocator<RegionData>::allocate(num_regions, mtGC);
+  // Adaptive SVM only needs the candidate array when selecting a collection set.
+  if (!ShenandoahHeap::svm_is_adaptive()) {
+    _region_data = MmapArrayAllocator<RegionData>::allocate(num_regions, mtGC);
+  }
 #endif // !SVM
 }
 
@@ -82,7 +84,9 @@ ShenandoahHeuristics::~ShenandoahHeuristics() {
 #ifndef SVM
   FREE_C_HEAP_ARRAY(RegionGarbage, _region_data);
 #else
-  MmapArrayAllocator<RegionData>::free(_region_data, ShenandoahHeap::heap()->num_regions());
+  if (_region_data != nullptr) {
+    MmapArrayAllocator<RegionData>::free(_region_data, ShenandoahHeap::heap()->num_regions());
+  }
 #endif // !SVM
 }
 
@@ -98,9 +102,20 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
 
   size_t num_regions = heap->num_regions();
 
+#ifdef SVM
+  // Selection runs under the heap lock. Keep the zero-filled mapping for later cycles.
+  if (_region_data == nullptr) {
+    assert(ShenandoahHeap::svm_is_adaptive(), "Only adaptive-svm defers region data");
+    _region_data = MmapArrayAllocator<RegionData>::allocate(num_regions, mtGC);
+  }
+#endif // SVM
   RegionData* candidates = _region_data;
 
   size_t cand_idx = 0;
+#ifdef SVM
+  const bool defer_evacuation = ShenandoahHeap::svm_stw_evacuation() && !heap->is_degenerated_gc_in_progress();
+  size_t deferred_garbage = 0;
+#endif // SVM
 
   size_t total_garbage = 0;
 
@@ -133,6 +148,12 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
         immediate_garbage += garbage;
         region->make_trash_immediate();
       } else {
+#ifdef SVM
+        if (defer_evacuation) {
+          deferred_garbage += garbage;
+          continue;
+        }
+#endif // SVM
         // This is our candidate for later consideration.
         candidates[cand_idx].set_region_and_garbage(region, garbage);
         cand_idx++;
@@ -160,6 +181,20 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
     }
   }
 
+#ifdef SVM
+  // Only whole regions can be reclaimed concurrently in this mode. Leave
+  // partially live regions for degenerated or full collections, during which
+  // all references are updated before any mutator resumes.
+  if (defer_evacuation) {
+    // Repeating concurrent marks cannot recover this space. Request one
+    // stop-the-world pass if whole regions cannot restore the free reserve.
+    const size_t reserve = heap->soft_max_capacity() / 100 * ShenandoahMinFreeThreshold;
+    _svm_evacuation_needed = free + immediate_garbage < reserve && deferred_garbage >= reserve;
+    collection_set->summarize(total_garbage, immediate_garbage, immediate_regions);
+    return;
+  }
+#endif // SVM
+
   // Step 2. Look back at garbage statistics, and decide if we want to collect anything,
   // given the amount of immediately reclaimable garbage. If we do, figure out the collection set.
 
@@ -170,7 +205,27 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
 
   size_t immediate_percent = (total_garbage == 0) ? 0 : (immediate_garbage * 100 / total_garbage);
 
-  if (immediate_percent <= ShenandoahImmediateThreshold) {
+  bool select_candidates = immediate_percent <= ShenandoahImmediateThreshold;
+#ifdef SVM
+  // Only an automatic Truffle idle trace has a worker override. An abundance
+  // of completely dead regions can hide sparse survivors at the end of a
+  // burst. Consider packing them if the garbage exceeds both the live data
+  // in these regions and one region. Keep the normal evacuation space and
+  // per-region checks, and never request an extra collection for this.
+  if (!select_candidates && cand_idx != 0 && heap->svm_trace_workers() != 0 && FLAG_IS_DEFAULT(ShenandoahImmediateThreshold)) {
+    size_t live = 0;
+    size_t garbage = 0;
+    for (size_t i = 0; i < cand_idx; i++) {
+      live += candidates[i].get_region()->get_live_data_bytes();
+      garbage += candidates[i].get_garbage();
+    }
+    if (garbage > MAX2(live, ShenandoahHeapRegion::region_size_bytes())) {
+      select_candidates = true;
+      log_info(gc, ergo)("Truffle idle candidates: %zuK live, %zuK garbage", live / K, garbage / K);
+    }
+  }
+#endif // SVM
+  if (select_candidates) {
     choose_collection_set_from_regiondata(collection_set, candidates, cand_idx, immediate_garbage + free);
   }
 

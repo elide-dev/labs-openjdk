@@ -107,6 +107,9 @@ const char* GCCause::to_string(GCCause::Cause cause) {
     case _shenandoah_humongous_allocation_failure:
       return "Humongous Allocation Failure";
 
+    case _shenandoah_adaptive_svm:
+      return "Adaptive SVM GC";
+
     case _shenandoah_concurrent_gc:
       return "Concurrent GC";
 

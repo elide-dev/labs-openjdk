@@ -56,10 +56,16 @@ class LogOutputList {
     LogLevelType    _level;
   };
 
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  // Each tag set starts with a single stdout sink. Store it in the list instead of
+  // allocating a separate node at isolate startup.
+  LogOutputNode _first_output;
+#endif // SVM && INCLUDE_SHENANDOAHGC
   LogOutputNode* volatile _level_start[LogLevel::Count];
   volatile jint   _active_readers;
 
   LogOutputNode* find(const LogOutput* output) const;
+  void delete_node(LogOutputNode* node);
   void remove_output(LogOutputNode* node);
   void add_output(LogOutput* output, LogLevelType level);
   void update_output_level(LogOutputNode* node, LogLevelType level);

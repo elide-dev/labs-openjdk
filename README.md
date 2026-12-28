@@ -38,8 +38,69 @@ You can override these paths with `SVM_LTO_CXX` and `SVM_LTO_AR` for glibc, or `
 Both reference modes of the G1 and Shenandoah static product libraries then include ThinLTO bitcode and native machine code in each C++ object.
 Assembly files still produce native objects only.
 Ordinary links use the native code.
-To use the bitcode, link with a compatible Clang and LLD using `-flto=thin -ffat-lto-objects -fuse-ld=lld`.
+To use the bitcode, link with a compatible Clang and LLD using `-flto=thin -fuse-ld=lld -Wl,--fat-lto-objects`.
 Leave either driver variable unset to keep the default toolchain for that libc.
+
+### Linking Shenandoah with mimalloc on Linux AMD64
+
+Use one [Elide toolchain](https://github.com/elide-dev/toolchain) release for Clang, LLD and the mimalloc source.
+By default, the optional helper builds a standalone glibc archive from the pinned Git object using the toolchain's mimalloc stage settings.
+It needs Bash, Git, CMake, Ninja and a local copy of the toolchain's mimalloc submodule.
+Set `MIMALLOC_REPO` if the submodule lives in another checkout.
+The helper checks both gitlinks, the compiler and linker versions, and the installed mimalloc header.
+It leaves both checkouts unchanged.
+
+```shell
+export ELIDE_TOOLCHAIN_HOME=/path/to/elide-toolchain
+export ELIDE_TOOLCHAIN_SRC=/path/to/toolchain
+export ELIDE_TOOLCHAIN_REF=v2026.12.5
+export SVM_LTO_CC="$ELIDE_TOOLCHAIN_HOME/bin/clang"
+out=$(mktemp -d)
+mx.substratevm-gcs/build-mimalloc.sh "$out"
+SVM_GC_TARGETS=build_genshen_product_cr_a mx build --build-logs=silent --dependencies=SVM_SHENANDOAHGC
+```
+
+Use a matching Native Image distribution and set `GC_LIB_DIR` to the directory containing the resulting _libshenandoahgc-cr.a_.
+The following example builds for compressed references and keeps the ThinLTO cache with the temporary build.
+
+```shell
+native-image --gc=shenandoah -H:+UnlockExperimentalVMOptions \
+  -H:ShenandoahGCMode=adaptive-svm -H:+UseCompressedReferences \
+  "-H:CLibraryPath=$GC_LIB_DIR" "--native-compiler-path=$SVM_LTO_CC" \
+  "-H:NativeLinkerOption=--ld-path=$ELIDE_TOOLCHAIN_HOME/bin/ld.lld" \
+  -H:NativeLinkerOption=-flto=thin \
+  -H:NativeLinkerOption=-Wl,--fat-lto-objects \
+  "-H:NativeLinkerOption=-Wl,--thinlto-cache-dir=$out/cache" \
+  "-H:AdvancedMimalloc=$out/build/libmimalloc.a" \
+  -H:-UnlockExperimentalVMOptions MyApplication
+```
+
+Use the product collector for this recipe.
+If the distribution also includes a collector archive, check which one LLD selected.
+Add `"-H:NativeLinkerOption=-Wl,-Map=$out/image.map"` to the build and inspect the entries for _libshenandoahgc-cr.a_.
+An earlier library search directory can take precedence over `-H:CLibraryPath`.
+When you relink a saved application object to compare collectors, replace `-lshenandoahgc-cr` in the recorded link command with the absolute path to the intended archive.
+If fastdebug or JDK support archives were built against newer host headers, use `-H:NativeLinkerOption=--no-default-config` to link with the host glibc.
+`-H:AdvancedMimalloc` orders the archive before the C++ runtime, pulls in `mi_collect` and exports the C allocator entry points.
+Passing the archive as a raw linker option can hide those symbols from libc and cause invalid frees across library boundaries.
+Check for defined `malloc`, `calloc`, `realloc` and `free` entries in `nm -D --defined-only` output.
+Keep exactly one allocator implementation in the executable.
+If your libc or application already supplies mimalloc, skip the standalone archive.
+ThinLTO optimizes the native bitcode inputs, while the Java application object contains machine code.
+To check cross-module imports, add `-H:NativeLinkerOption=-Wl,--save-temps=import` with a fresh cache and inspect the collector's `*.import.bc` files with `llvm-dis`.
+
+#### Supplying mimalloc at the final link
+
+When an embedder owns the C and C++ allocation functions, build the image with `--static-lib -H:AdvancedMimalloc=external` inside the usual experimental option scope.
+The resulting image archive leaves allocator selection and symbol exports to the final executable.
+To build just the mimalloc implementation from the same sources, use a fresh output directory and run `mx.substratevm-gcs/build-mimalloc.sh "$out" external`.
+This turns off the C and C++ overrides and makes the public `mi_*` functions available for the embedder's aliases.
+
+Link the image archive, the matching collector, the embedder's allocator overrides and a single mimalloc implementation with the same Clang and LLD.
+For ThinLTO, pass `-flto=thin -Wl,--fat-lto-objects,-u,mi_collect` at the final link.
+The undefined symbol request keeps the idle collection hook reachable even when the collector references it weakly.
+Export the C allocation family from the executable and check with `mi_any_heap_contains` that buffers returned by `getcwd(NULL, 0)` and `malloc` belong to the same allocator.
+For a glibc executable linked directly by Native Image, `-H:AdvancedMimalloc=external` requests the C exports and `mi_collect` while leaving the allocator inputs to the caller.
 
 ### Building Shenandoah for Cosmopolitan
 
@@ -329,11 +390,17 @@ In order to run Native Image with Shenandoah, you need to use the [simonis/GR-70
 
 ## Status
 
-As of September 2026, Shenandoah is known to correctly execute in all `ShenandoahGCMode` modes (i.e. `passive`, `satb` and `generational` with `satb` being the default) the [Renaissance Benchmark Suite](https://github.com/simonis/RenaissanceNI) and SpecJBB. If you encounter eny issues, please report here. Concurrent Shenandoah (i.e. `satb` and `generational`) are currently only implemented on x86_64.
+In September 2026, the original modes (`passive`, `satb` and `generational`) passed the [Renaissance Benchmark Suite](https://github.com/simonis/RenaissanceNI) and SpecJBB.
+That test coverage applies to those three modes.
+Concurrent Shenandoah is currently available on x86_64.
 
 We are working on supporting concurrent Shenandoah on aarch64 as well.
 
-Notice that with the latest changes, `ShenandoahGCMode` has been converted into a build time (i.e. 'hosted' option). You can only set it at native image build time with `-H:ShenandoahGCMode=<passive|satb|generational>`. If not set explicitely, it defaults to `satb`.
+Set `-H:ShenandoahGCMode=<satb|passive|generational|adaptive-svm|satb-stw-evac>` when you build the image.
+The default is `satb`.
+The two additional modes are experimental and specific to Native Image.
+In `adaptive-svm`, the controller schedules stop-the-world collections and the compiler omits concurrent barriers.
+In `satb-stw-evac`, the collector can mark concurrently and evacuates only during a pause.
 
 ## Executing the Native JUnit tests
 
@@ -350,6 +417,51 @@ Notice that with the latest changes, `ShenandoahGCMode` has been converted into 
   Tests run: 189,  Failures: 9
   ```
   These are the `com.oracle.svm.test.jfr.*` and `com.oracle.svm.test.nmt.*` because this functionality is not yet implemented for Shenandoah.
+
+## Worker startup and heap release in Native Image
+
+The optional Native Image build flag `-H:+ShenandoahDeferServiceThreads` requires the matching `svm_gc_defer_vm_thread` entry point.
+Deferral is on by default in `adaptive-svm` and off by default in SATB mode.
+Before the VM operation thread attaches, an allocation that needs GC returns to the Native Image slow path.
+The caller starts the two service threads outside the heap lock and retries once.
+For `adaptive-svm`, the allocation threshold is at least a quarter of the mutable soft maximum, with that lower bound capped at 16 MiB.
+For the adaptive and compact heuristics, each ergonomic thread-local allocation buffer (TLAB) targets at most 256 KiB while controller startup is deferred.
+This lets short parallel workloads share a region and reduces the unused space counted against the allowance.
+A larger minimum, including the object and its allocation reserve, takes precedence.
+An explicit nonzero `TLABSize`, disabled `ResizeTLAB`, or the static heuristic retains normal sizing.
+The cap ends when controller startup begins. Existing buffers and all objects in them follow normal tracing and retirement rules.
+The one-second check and the fallback on allocation failure still apply.
+Thread attachment may allocate, so the starter disarms the allocation threshold before launching either thread.
+
+With ergonomic worker counts, the default and compact policies normally start one worker at the first collection and double the pool between cycles up to its maximum.
+An allocation failure or explicit worker counts request full capacity, as does an explicit adaptive policy.
+The single-generation controller in SATB and `adaptive-svm` modes checks for low allocation and releases empty regions down to the minimum heap after a quiet interval (one second by default).
+A burst of at least 32 MiB since the previous cycle can trigger one additional collection.
+In `adaptive-svm`, if the Linux executable provides `mi_collect`, the controller and each existing worker also collect their own default mimalloc heaps at idle.
+Disabling `ShenandoahUncommit` suppresses both actions.
+No separate uncommit thread is needed.
+
+## Truffle activity in adaptive-svm
+
+The matching Native Image Truffle runtime calls `svm_gc_notify_truffle_compilation` on entry to each compilation attempt and `svm_gc_notify_truffle_compilation_finished` on exit, including failure paths.
+Each notification increments an isolate-local counter.
+The controller samples both counters and subsequent runtime code installations.
+A single compilation can install multiple pieces of code, and another compiler can also install code.
+With gradual worker startup, a start sampled in the last 50 ms can raise the initial target to two workers within the configured limit.
+
+The controller can bring forward one idle release when the sampled start and completion counts match and the latest completion is less than two seconds old.
+It requires an installation at or after the latest sampled start, 100 ms without a completion or installation, and 100 ms with less than 1 MiB of allocation.
+The samples are advisory. The ordinary idle timer and allocation failure handling remain independent of the counters.
+Use `-XX:+VerboseGC` to inspect the activity samples and idle decisions.
+The early release requires a variable heap, enabled uncommit, a default uncommit delay, and a policy other than `static`.
+It uses a 16 MiB threshold for a collection, otherwise it releases empty regions.
+With gradual worker startup, the optional pause requests two workers plus one per 8 MiB of estimated retained data, up to the configured maximum.
+Only during this optional pause, the controller can bypass the default immediate garbage shortcut when garbage in candidate regions exceeds both their live data and the size of one region.
+The per-region threshold and evacuation budget still apply.
+Check `Truffle idle candidates` in the verbose GC log and measure the additional pause time against idle memory savings.
+Normal collections, explicit requests and allocation failures use the usual worker policy.
+Check the actual worker count in the GC task log.
+A low allocation rate can also occur during guest computation, so check latency with the application workload.
 
 ## Importing the Shenandoah implementation
 
@@ -374,12 +486,13 @@ The test command disables the unimplemented Shenandoah performance counters with
 
 ## Shenandoah Runtime Metaspace
 
-The Native Image interface version is `250600` for Shenandoah and `250502` for G1 (upstream's 25.6 G1 interface, which Oracle GraalVM's G1 libraries also implement).
+The Native Image interface version is `250700` for both Shenandoah and G1.
 Build matching Java and native collector sources together.
+Some earlier 25.7 libraries have the same interface version but lack the experimental `adaptive-svm` entry points.
 Runtime-loaded classes use a bounded, permanent metaspace reservation with lazy commitment.
 Garbage collection scans references from metadata into the Java heap.
 Metaspace exhaustion raises `OutOfMemoryError`; class unloading and multiple isolates are not supported.
 The runtime-code implementation publishes collector state before invoking Java code-cache cleanup.
 
-The 25.6 interface also supports `long[]` metadata and both shift-and-mask and PEXT interface hashing.
-Rebuild both collectors with the matching Java sources; the interface version rejects 25.5 libraries.
+The interface also supports `long[]` metadata and both shift-and-mask and PEXT interface hashing.
+Rebuild both collectors with the matching Java sources; the version check rejects libraries from earlier release lines.

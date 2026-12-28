@@ -87,6 +87,10 @@ extern "C" {
 
   EXPORT_FOR_SVM void svm_gc_end_safepoint();
 
+  EXPORT_FOR_SVM void svm_gc_register_service_thread();
+  EXPORT_FOR_SVM void svm_gc_notify_truffle_compilation();
+  EXPORT_FOR_SVM void svm_gc_notify_truffle_compilation_finished();
+  EXPORT_FOR_SVM void svm_gc_defer_vm_thread(bool defer);
   EXPORT_FOR_SVM void svm_gc_collect(int cause);
 
   EXPORT_FOR_SVM bool svm_gc_execute_vm_operation_prologue(VM_OperationData *data);

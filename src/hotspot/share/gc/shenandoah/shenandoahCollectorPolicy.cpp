@@ -197,6 +197,9 @@ bool ShenandoahCollectorPolicy::is_shenandoah_gc(GCCause::Cause cause) {
       || cause == GCCause::_shenandoah_stop_vm
       || cause == GCCause::_shenandoah_allocation_failure_evac
       || cause == GCCause::_shenandoah_humongous_allocation_failure
+#ifdef SVM
+      || cause == GCCause::_shenandoah_adaptive_svm
+#endif // SVM
       || cause == GCCause::_shenandoah_concurrent_gc
       || cause == GCCause::_shenandoah_upgrade_to_full_gc;
 }

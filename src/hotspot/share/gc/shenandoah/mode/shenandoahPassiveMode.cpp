@@ -73,4 +73,36 @@ ShenandoahHeuristics* ShenandoahPassiveMode::initialize_heuristics(ShenandoahSpa
   return new ShenandoahPassiveHeuristics(space_info);
 }
 
+#ifdef SVM
+class ShenandoahAdaptiveSVMHeuristics : public ShenandoahPassiveHeuristics {
+public:
+  explicit ShenandoahAdaptiveSVMHeuristics(ShenandoahSpaceInfo* space_info)
+    : ShenandoahPassiveHeuristics(space_info) {}
+
+  const char* name() override { return ShenandoahGCHeuristics; }
+  bool is_diagnostic() override { return false; }
+  bool is_experimental() override { return true; }
+
+  bool should_start_gc() override {
+    if (strcmp(ShenandoahGCHeuristics, "static") != 0) {
+      size_t allocated, target;
+      if (ShenandoahHeap::heap()->svm_refill_pressure(allocated, target)) {
+        log_trigger("Allocated %zuK since last pause, target %zuK", allocated / K, target / K);
+        accept_trigger();
+        return true;
+      }
+    }
+    return ShenandoahHeuristics::should_start_gc();
+  }
+};
+
+ShenandoahHeuristics* ShenandoahAdaptiveSVMMode::initialize_heuristics(ShenandoahSpaceInfo* space_info) const {
+  if (ShenandoahGCHeuristics == nullptr || (strcmp(ShenandoahGCHeuristics, "adaptive") != 0 &&
+      strcmp(ShenandoahGCHeuristics, "static") != 0 && strcmp(ShenandoahGCHeuristics, "compact") != 0)) {
+    vm_exit_during_initialization("Native Image adaptive-svm requires adaptive, compact or static heuristics");
+  }
+  return new ShenandoahAdaptiveSVMHeuristics(space_info);
+}
+#endif // SVM
+
 } // namespace svm_gc

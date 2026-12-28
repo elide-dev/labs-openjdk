@@ -61,10 +61,34 @@ void ShenandoahControlThread::run_service() {
   int sleep = ShenandoahControlIntervalMin;
 
   double last_sleep_adjust_time = os::elapsedTime();
+#ifdef SVM
+  // Use the existing allocation counter. Pacing (and thus allocs_seen)
+  // is disabled in Native Image. Ignore a small amount of timer traffic.
+  const size_t idle_slack = 1 * M;
+  const bool satb = ShenandoahHeap::svm_satb_mode();
+  const bool adaptive_svm = ShenandoahHeap::svm_is_adaptive();
+  const bool trim_idle = ShenandoahUncommit && (satb || adaptive_svm);
+  const bool stw_evacuation = ShenandoahHeap::svm_stw_evacuation();
+  const bool suppress_empty_cycles = stw_evacuation && (strcmp(ShenandoahGCHeuristics, "adaptive") == 0 ||
+                                                        strcmp(ShenandoahGCHeuristics, "static") == 0);
+  const bool gradual = (satb || adaptive_svm) && FLAG_IS_DEFAULT(ParallelGCThreads) && FLAG_IS_DEFAULT(ConcGCThreads) &&
+                       (FLAG_IS_DEFAULT(ShenandoahGCHeuristics) || strcmp(ShenandoahGCHeuristics, "compact") == 0);
+  const bool truffle_idle = adaptive_svm && FLAG_IS_DEFAULT(ShenandoahUncommitDelay) &&
+                            strcmp(ShenandoahGCHeuristics, "static") != 0 && heap->svm_use_adaptive_footprint();
+  const double idle_delay = FLAG_IS_DEFAULT(ShenandoahUncommitDelay) ? 1.0 : ShenandoahUncommitDelay / 1000.0;
+  size_t idle_sample = 0;
+  double idle_since = last_sleep_adjust_time;
+  bool trimmed = false;
+#endif
 
   ShenandoahCollectorPolicy* const policy = heap->shenandoah_policy();
   ShenandoahHeuristics* const heuristics = heap->heuristics();
   while (!should_terminate()) {
+#ifdef SVM
+    if (adaptive_svm) {
+      heap->svm_sample_truffle_activity();
+    }
+#endif // SVM
     const GCCause::Cause cancelled_cause = heap->cancelled_cause();
     if (cancelled_cause == GCCause::_shenandoah_stop_vm) {
       break;
@@ -116,6 +140,21 @@ void ShenandoahControlThread::run_service() {
       }
     } else {
       // Potential normal cycle: ask heuristics if it wants to act
+#ifdef SVM
+      if (stw_evacuation && heuristics->svm_evacuation_needed() && ShenandoahDegeneratedGC) {
+        heuristics->log_trigger("Recover space in partially live regions");
+        mode = stw_degenerated;
+        degen_point = ShenandoahGC::_degenerated_outside_cycle;
+        cause = default_cause;
+      } else if (suppress_empty_cycles && heap->global_generation()->bytes_allocated_since_gc_start() == 0) {
+        // A low free-space trigger stays true for a large live set. Preserve
+        // periodic cycles, but do not keep tracing an unchanged heap.
+        if (heuristics->ShenandoahHeuristics::should_start_gc()) {
+          mode = default_mode;
+          cause = default_cause;
+        }
+      } else
+#endif // SVM
       if (heuristics->should_start_gc()) {
         mode = default_mode;
         cause = default_cause;
@@ -131,6 +170,51 @@ void ShenandoahControlThread::run_service() {
       heap->soft_ref_policy()->set_should_clear_all_soft_refs(true);
     }
 
+#ifdef SVM
+    bool idle_cycle = false;
+    bool truffle_gap = false;
+    if (trim_idle && mode == none) {
+      const size_t allocated = heap->global_generation()->bytes_allocated_since_gc_start();
+      const double now = os::elapsedTime();
+      if (allocated - idle_sample >= idle_slack) {
+        idle_sample = allocated;
+        idle_since = now;
+        trimmed = false;
+      } else if (!trimmed) {
+        // Neither code installation nor a quiet compiler means the guest
+        // has stopped allocating. Require a sustained dip in both before
+        // pulling a single idle collection forward.
+        truffle_gap = truffle_idle && now - idle_since >= 0.100 && heap->svm_truffle_quiet(now);
+        if (truffle_gap || now - idle_since >= idle_delay) {
+          trimmed = true;
+          const size_t threshold = truffle_gap ? 16 * M : 32 * M;
+          if (truffle_gap) {
+            log_info(gc, ergo)("Truffle idle gap: allocated %zuK since last pause", allocated / K);
+          }
+          if (allocated >= threshold) {
+            idle_cycle = true;
+            mode = default_mode;
+            cause = default_cause;
+          } else {
+            heap->svm_uncommit_idle_regions(allocated + idle_slack);
+          }
+        }
+      }
+    }
+#endif
+
+#ifdef SVM
+    // The image has no concurrent barriers. This also covers implicit GC
+    // requests and the last collection before returning idle memory.
+    if (adaptive_svm && mode == concurrent_normal) {
+      mode = ShenandoahDegeneratedGC ? stw_degenerated : stw_full;
+      degen_point = ShenandoahGC::_degenerated_outside_cycle;
+      if (cause == default_cause) {
+        cause = GCCause::_shenandoah_adaptive_svm;
+      }
+    }
+#endif // SVM
+
     const bool gc_requested = (mode != none);
     assert (!gc_requested || cause != GCCause::_last_gc_cause, "GC cause should be set");
 
@@ -142,14 +226,28 @@ void ShenandoahControlThread::run_service() {
       update_gc_id();
 
 #ifdef SVM
-      heap->svm_ensure_workers_created();
+      if (adaptive_svm) {
+        heap->svm_plan_truffle_workers(gradual && truffle_gap && mode == stw_degenerated);
+      }
+      heap->svm_ensure_workers_created(gradual && !alloc_failure_pending);
 #endif // SVM
 
       GCIdMark gc_id_mark;
 
       heuristics->cancel_trigger_request();
+#ifdef SVM
+      if (stw_evacuation) {
+        heuristics->svm_clear_evacuation_request();
+      }
+#endif // SVM
 
-      heap->reset_bytes_allocated_since_gc_start();
+#ifdef SVM
+      // Keep pressure visible to refilling mutators until the actual pause.
+      if (ShenandoahActiveHeapTarget == 0)
+#endif // SVM
+      {
+        heap->reset_bytes_allocated_since_gc_start();
+      }
 
 #ifndef SVM
       MetaspaceCombinedStats meta_sizes = MetaspaceUtils::get_combined_statistics();
@@ -164,6 +262,9 @@ void ShenandoahControlThread::run_service() {
 
       switch (mode) {
         case concurrent_normal:
+#ifdef SVM
+          guarantee(!adaptive_svm, "Concurrent collection requires barriers");
+#endif // SVM
           service_concurrent_normal_cycle(cause);
           break;
         case stw_degenerated:
@@ -179,7 +280,11 @@ void ShenandoahControlThread::run_service() {
       // A degenerated cycle can resume marking that started before the request.
       if (!heap->cancelled_gc() && (mode != stw_degenerated || degen_point == ShenandoahGC::_degenerated_outside_cycle)) {
 #ifdef SVM
-        heap->svm_uncommit_after_explicit_gc(cause);
+        if (idle_cycle) {
+          heap->svm_uncommit_idle_regions(idle_slack);
+        } else {
+          heap->svm_uncommit_after_explicit_gc(cause);
+        }
 #endif // SVM
         heap->global_generation()->update_completed_gc_id(get_gc_id());
       }
@@ -243,6 +348,14 @@ void ShenandoahControlThread::run_service() {
 #endif // !SVM
     }
 
+#ifdef SVM
+    if (gc_requested) {
+      idle_since = os::elapsedTime();
+      idle_sample = 0;
+      trimmed = idle_cycle;
+    }
+#endif
+
     // Check if we have seen a new target for soft max heap size or if a gc was requested.
     // Either of these conditions will attempt to uncommit regions.
     if (ShenandoahUncommit) {
@@ -266,6 +379,10 @@ void ShenandoahControlThread::run_service() {
 
     MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
 #ifdef SVM
+    if (_svm_refill_pending) {
+      _svm_refill_pending = false;
+      continue;
+    }
     // A request can precede the first wait when the controller starts on demand.
     if (should_terminate() || _gc_requested.is_set() || heap->cancelled_gc()) {
       continue;
@@ -274,6 +391,33 @@ void ShenandoahControlThread::run_service() {
     ml.wait(sleep);
   }
 }
+
+#ifdef SVM
+void ShenandoahControlThread::svm_wait_for_refill() {
+  ShenandoahHeap* heap = ShenandoahHeap::heap();
+  ShenandoahGeneration* global = heap->global_generation();
+  const size_t completed = global->completed_gc_id();
+  size_t allocated, target;
+  if (!heap->svm_refill_pressure(allocated, target)) {
+    return;
+  }
+  MonitorLocker waiters(&_alloc_failure_waiters_lock);
+  if (should_terminate() || heap->cancelled_gc() || completed != global->completed_gc_id() ||
+      !heap->svm_refill_pressure(allocated, target)) {
+    return;
+  }
+  {
+    MonitorLocker ml(&_control_lock, Mutex::_no_safepoint_check_flag);
+    if (!_svm_refill_pending) {
+      _svm_refill_pending = true;
+      ml.notify();
+    }
+  }
+  // Give the controller one scheduling interval. This is a soft target,
+  // not an allocation failure. A timeout or a spurious wakeup is fine.
+  waiters.wait(1);
+}
+#endif // SVM
 
 void ShenandoahControlThread::service_concurrent_normal_cycle(GCCause::Cause cause) {
   // Normal cycle goes via all concurrent phases. If allocation failure (af) happens during

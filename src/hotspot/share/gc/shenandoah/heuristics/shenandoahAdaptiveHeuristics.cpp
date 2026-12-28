@@ -263,7 +263,7 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
 
 #ifdef SVM
   // The soft maximum can be much larger than an isolate's working set.
-  // With default single-generation heuristics, try to reuse regions before
+  // With adaptive single-generation heuristics, try to reuse regions before
   // touching the entire reservation. Never delay the usual adaptive triggers.
   ShenandoahHeap* const heap = ShenandoahHeap::heap();
   if (heap->svm_use_adaptive_footprint()) {
@@ -275,7 +275,11 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
     const size_t retained = occupied - MIN2(occupied, allocated);
     // Allow a turnover of the retained space plus a quarter for bursts. Use
     // the minimum free reserve (capped at 64 MiB) as a floor for small live sets.
-    const size_t growth = MAX2(MIN2(min_threshold, 64 * M), retained + retained / 4);
+    // An explicit adaptive policy favors throughput. Allow a larger
+    // allocation window before reusing low regions, without lowering Xmx
+    // or delaying a pressure-triggered collection.
+    const size_t floor = FLAG_IS_DEFAULT(ShenandoahGCHeuristics) ? MIN2(min_threshold, 64 * M) : 256 * M;
+    const size_t growth = MAX2(floor, retained + retained / 4);
     // Normally wait five average cycle durations between discretionary cycles.
     // When tails alone exceed the free reserve and cannot be explained by
     // retained objects, allow earlier reuse of contiguous regions. Still give

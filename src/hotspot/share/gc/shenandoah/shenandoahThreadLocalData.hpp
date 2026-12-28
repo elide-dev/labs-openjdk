@@ -50,6 +50,7 @@ private:
   uint8_t                 _oom_scope_nesting_level;
   bool                    _oom_during_evac;
 #ifdef SVM
+  bool                    _svm_service_thread = false;
   // SVM-only hot fields, grouped so the generated allocation and barrier code reads them at small,
   // single-cache-line offsets from the thread register. The _oom_* bytes above intentionally fill
   // _gc_state's alignment gap.
@@ -134,6 +135,16 @@ public:
   static SATBMarkQueue& satb_mark_queue(Thread* thread) {
     return data(thread)->_satb_mark_queue;
   }
+
+#ifdef SVM
+  static void register_service_thread() {
+    data(Thread::current())->_svm_service_thread = true;
+  }
+
+  static bool is_service_thread() {
+    return data(Thread::current())->_svm_service_thread;
+  }
+#endif // SVM
 
   static void set_gc_state(Thread* thread, char gc_state) {
     data(thread)->_gc_state = gc_state;
