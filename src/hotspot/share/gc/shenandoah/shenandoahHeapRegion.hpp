@@ -302,6 +302,9 @@ public:
                                                   cur_state == _closed_image_heap_humongous_cont  || cur_state == _open_image_heap_humongous_cont; }
   bool is_image_heap_or_metaspace() const { return is_image_heap() || is_metaspace(); }
 
+  bool try_scan_image_roots(OopClosure* closure, const uint8_t* unchanged);
+  void release_image_slots_at_shutdown();
+
   // Code roots support (NOTE: similar to G1HeapRegion). The code roots are only modified by Java
   // threads that install code (with StrongCodeRoots_lock held) and by the GC at safepoints.
   void add_code_root(nmethod* nm);
@@ -380,6 +383,8 @@ private:
 #ifdef SVM
   // The nmethods that reference objects in this region (like the code roots of G1HeapRegionRemSet).
   ShenandoahCodeRootSet _code_roots;
+  uintx* _image_slots = nullptr;
+  bool _image_slots_attempted = false;
 #endif // SVM
 
 public:

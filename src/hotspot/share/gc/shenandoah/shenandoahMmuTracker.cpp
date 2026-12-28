@@ -66,7 +66,8 @@ ShenandoahMmuTracker::ShenandoahMmuTracker() :
     _most_recent_periodic_time_stamp(0.0),
     _most_recent_periodic_gc_time(0.0),
     _most_recent_periodic_mutator_time(0.0),
-    _mmu_periodic_task(new ShenandoahMmuTask(this)) {
+    // Native Image has no thread CPU samples in fetch_cpu_times().
+    _mmu_periodic_task(SVM_ONLY(nullptr) NOT_SVM(new ShenandoahMmuTask(this))) {
 }
 
 ShenandoahMmuTracker::~ShenandoahMmuTracker() {
@@ -182,16 +183,18 @@ void ShenandoahMmuTracker::report() {
 }
 
 void ShenandoahMmuTracker::stop() const {
-  _mmu_periodic_task->disenroll();
+  NOT_SVM(_mmu_periodic_task->disenroll();)
 }
 
 void ShenandoahMmuTracker::initialize() {
   // initialize static data
   _active_processors = os::initial_active_processor_count();
 
+#ifndef SVM
   _most_recent_periodic_time_stamp = os::elapsedTime();
   fetch_cpu_times(_most_recent_periodic_gc_time, _most_recent_periodic_mutator_time);
   _mmu_periodic_task->enroll();
+#endif // !SVM
 }
 
 } // namespace svm_gc

@@ -46,6 +46,12 @@ typedef struct ShenandoahSharedFlag {
     unset();
   }
 
+#ifdef SVM
+  // The owner must publish the fully initialized object with a release store.
+  struct Unpublished {};
+  explicit ShenandoahSharedFlag(Unpublished) : value(UNSET) {}
+#endif // SVM
+
   void set() {
     Atomic::release_store_fence(&value, (ShenandoahSharedValue)SET);
   }

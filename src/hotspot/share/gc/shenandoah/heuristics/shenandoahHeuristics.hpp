@@ -177,6 +177,10 @@ protected:
   // YOUNG or OLD data. Consider this redundancy of data structure to
   // have negligible cost unless proven otherwise.
   RegionData* _region_data;
+#ifdef SVM
+  // Set at final mark, consumed by the controller before the next cycle.
+  bool _svm_evacuation_needed = false;
+#endif // SVM
 
   size_t _guaranteed_gc_interval;
 
@@ -225,6 +229,11 @@ public:
   virtual void record_cycle_end();
 
   virtual bool should_start_gc();
+
+#ifdef SVM
+  bool svm_evacuation_needed() const { return _svm_evacuation_needed; }
+  void svm_clear_evacuation_request() { _svm_evacuation_needed = false; }
+#endif // SVM
 
   inline void cancel_trigger_request() {
     _start_gc_is_pending = false;

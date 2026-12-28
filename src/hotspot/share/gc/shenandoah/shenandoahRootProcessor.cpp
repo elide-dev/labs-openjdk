@@ -104,6 +104,226 @@ ShenandoahOpenImageHeapRoots::ShenandoahOpenImageHeapRoots(ShenandoahPhaseTiming
   _processed_regions(0),
 #endif
   _max_regions_per_thread((open_image_heap_and_metaspace_regions() + (n_workers - 1)) / n_workers) {
+  if (ShenandoahImageHeapPageFilter && UseCompressedOops &&
+      (phase == ShenandoahPhaseTimings::degen_gc_stw_mark || phase == ShenandoahPhaseTimings::degen_gc_update_roots)) {
+    _unchanged = snapshot_image_pages();
+  }
+}
+
+// The layout of ordinary image objects is fixed at image build time. Record all
+// reference slots, including nulls, while performing the first scan.
+// Never cache their contents: a write to the image can introduce a new root.
+class ShenandoahImageSlotRecorder : public OopClosure {
+  OopClosure* const _closure;
+  const uintptr_t _base;
+  const uintptr_t _first;
+  BitMapView _slots;
+  bool _valid;
+
+public:
+  ShenandoahImageSlotRecorder(OopClosure* closure, HeapWord* base, uintx* bits, size_t count, uintptr_t first) :
+    _closure(closure), _base((uintptr_t)base), _first(first), _slots(bits, count), _valid(true) {}
+
+  void do_oop(narrowOop* p) override {
+    const uintptr_t offset = (uintptr_t)p - _base;
+    const size_t index = offset / sizeof(narrowOop);
+    if (index < _slots.size() && offset % sizeof(narrowOop) == 0) {
+      _slots.set_bit(index);
+      // Record even null slots, but apply the same value filter as on
+      // subsequent scans before calling the marking or updating closure.
+      narrowOop value = RawAccess<>::oop_load(p);
+      if ((uintptr_t)value < _first) {
+        return;
+      }
+    } else {
+      _valid = false;
+    }
+    _closure->do_oop(p);
+  }
+
+  void do_oop(oop* p) override {
+    _valid = false;
+    _closure->do_oop(p);
+  }
+
+  bool valid() const { return _valid; }
+};
+
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__)
+// Only load reference slots, including in the partially occupied last bitmap
+// word. The image is fixed and this worker owns the region at the safepoint.
+// Test 16 unsigned compressed references at once, in the same order as the
+// scalar walk. The closure still receives the original slot for every root.
+__attribute__((target("avx512f")))
+static void scan_image_slots_avx512(narrowOop* base, const uintx* slots, size_t words,
+                                    uint32_t first, OopClosure* closure, const uint8_t* unchanged) {
+  using Lanes = int __attribute__((vector_size(64)));
+  const Lanes threshold = Lanes{} + (int)first;
+  const size_t words_per_page = 4096 / (BitsPerWord * sizeof(narrowOop));
+  for (size_t w = 0; w < words; w++) {
+    if (unchanged != nullptr && unchanged[w / words_per_page]) {
+      if (!ShenandoahVerify) {
+        w |= words_per_page - 1;
+        continue;
+      }
+      // Verification reads every excluded slot, including partial pages.
+      for (uintx bits = slots[w]; bits != 0; bits &= bits - 1) {
+        narrowOop* slot = base + w * BitsPerWord + count_trailing_zeros(bits);
+        narrowOop value = RawAccess<>::oop_load(slot);
+        guarantee((uintptr_t)value < first, "page classifier missed a live root");
+      }
+      continue;
+    }
+    const uintx bits = slots[w];
+    if (bits == 0) {
+      continue;
+    }
+    narrowOop* block = base + w * BitsPerWord;
+    uintx roots = 0;
+    for (int lane = 0; lane < BitsPerWord; lane += 16) {
+      const uint16_t mask = (uint16_t)(bits >> lane);
+      const Lanes values = __builtin_ia32_loaddqusi512_mask((const int*)(block + lane), Lanes{}, mask);
+      // Predicate 5 is unsigned greater than or equal.
+      roots |= (uintx)__builtin_ia32_ucmpd512_mask(values, threshold, 5, mask) << lane;
+    }
+    for (; roots != 0; roots &= roots - 1) {
+      closure->do_oop(block + count_trailing_zeros(roots));
+    }
+  }
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__)
+// Optional read-only records from ShenandoahImageHeapSlots. Older images
+// and regions needing special iteration use the runtime recorder instead.
+extern "C" const uintx __svm_shenandoah_slots[] __attribute__((weak, visibility("hidden")));
+extern "C" const uintx __svm_shenandoah_slots_end[] __attribute__((weak, visibility("hidden")));
+
+static const uintx* image_region_slots(ShenandoahHeapRegion* region) {
+  const uintptr_t start = (uintptr_t)__svm_shenandoah_slots;
+  const uintptr_t end = (uintptr_t)__svm_shenandoah_slots_end;
+  if (start == 0 || end <= start) {
+    return nullptr;
+  }
+  const size_t size = ShenandoahHeapRegion::region_size_bytes();
+  const size_t stride = sizeof(uintx) + size / sizeof(narrowOop) / BitsPerByte;
+  const uintptr_t offset = (uintptr_t)region->bottom() - (uintptr_t)SVMIsolateData::_open_image_heap_start_addr;
+  const size_t index = offset / size;
+  if (offset % size != 0 || index >= (end - start) / stride || end - start != SVMGlobalData::_open_image_heap_regions * stride) {
+    return nullptr;
+  }
+  const uintx* record = (const uintx*)(start + index * stride);
+  return record[0] != 0 && record[0] == region->used() ? record + 1 : nullptr;
+}
+#endif
+
+// Only used by non-generational scans at safepoints. The region iterator
+// assigns a region to exactly one worker, including when creating its map.
+bool ShenandoahHeapRegion::try_scan_image_roots(OopClosure* closure, const uint8_t* unchanged) {
+  assert(is_open_image_heap() && !is_humongous() && UseCompressedOops, "invalid region");
+  assert(SafepointSynchronize::is_at_safepoint(), "image root scan must be STW");
+  // Encoding order is null, metaspace, image, then collected heap (see
+  // svmToShenandoahGC). The first three never move or need marking. Compare the raw
+  // offset so only potential roots require a virtual call and decoding.
+  const uintptr_t first = ((uintptr_t)SVMIsolateData::_open_image_heap_end_addr -
+                           (uintptr_t)CompressedOops::base()) >> CompressedOops::shift();
+  const size_t count = used() / sizeof(narrowOop);
+  const size_t words = BitMap::calc_size_in_words(count);
+  const size_t object_positions = used() / HeapWordSize;
+  const uintx* embedded = nullptr;
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__)
+  embedded = image_region_slots(this);
+#endif
+  if (!_image_slots_attempted && (embedded == nullptr || ShenandoahVerify)) {
+    _image_slots_attempted = true;
+    if (words == 0) {
+      return false;
+    }
+    const size_t total = words + BitMap::calc_size_in_words(object_positions);
+    uintx* bits = NEW_C_HEAP_ARRAY_RETURN_NULL(uintx, total, mtGC);
+    if (bits == nullptr) {
+      // Retry verification before using an embedded map after an allocation failure.
+      _image_slots_attempted = embedded == nullptr;
+      return false;
+    }
+    memset(bits, 0, total * sizeof(uintx));
+    ShenandoahImageSlotRecorder recorder(closure, bottom(), bits, count, first);
+    BitMapView special(bits + words, object_positions);
+    for (HeapWord* addr = bottom(); addr < top(); ) {
+      oop obj = cast_to_oop(addr);
+      // ShenandoahReferenceProcessor::discover_reference always declines
+      // image references. Like the ordinary iterator on failed discovery,
+      // the recorder visits both referent and discovered, plus subclass
+      // fields. Stack chunks and PODs still need their own iterators.
+      const Klass::KlassKind kind = obj->klass()->kind();
+      if (kind == Klass::InstanceKlassKind || kind == Klass::InstanceRefKlassKind ||
+          kind == Klass::ObjArrayKlassKind || kind == Klass::TypeArrayKlassKind) {
+        addr += obj->oop_iterate_size(&recorder);
+      } else {
+        special.set_bit(pointer_delta(addr, bottom()));
+        addr += obj->oop_iterate_size(closure);
+      }
+    }
+    if (embedded != nullptr) {
+      // Verify all slots including nulls, before using the map for repeat scans.
+      guarantee(recorder.valid() && memcmp(embedded, bits, words * sizeof(uintx)) == 0,
+                "build-time image reference slots differ from runtime layout");
+      for (size_t i = words; i < total; i++) {
+        guarantee(bits[i] == 0, "embedded slot map cannot cover special objects");
+      }
+      log_info(gc)("Verified embedded image slots for region %zu", index());
+      FREE_C_HEAP_ARRAY(uintx, bits);
+    } else if (recorder.valid()) {
+      _image_slots = bits;
+    } else {
+      FREE_C_HEAP_ARRAY(uintx, bits);
+    }
+    return true;
+  }
+  const uintx* slots = embedded != nullptr ? embedded : _image_slots;
+  if (slots == nullptr) {
+    return false;
+  }
+
+  narrowOop* base = (narrowOop*)bottom();
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__)
+  if (first <= UINT32_MAX && __builtin_cpu_supports("avx512f")) {
+    if (unchanged != nullptr) {
+      unchanged += ((uintptr_t)base - (uintptr_t)SVMIsolateData::_open_image_heap_start_addr) / 4096;
+    }
+    scan_image_slots_avx512(base, slots, words, (uint32_t)first, closure, unchanged);
+  } else
+#endif
+  {
+    // Read each bitmap word once. Unused bits in the last word are zero.
+    for (size_t w = 0; w < words; w++) {
+      for (uintx bits = slots[w]; bits != 0; bits &= bits - 1) {
+        narrowOop* slot = base + w * BitsPerWord + count_trailing_zeros(bits);
+        narrowOop value = RawAccess<>::oop_load(slot);
+        if ((uintptr_t)value >= first) {
+          closure->do_oop(slot);
+        }
+      }
+    }
+  }
+  if (embedded != nullptr) {
+    return true;
+  }
+  const size_t special_words = BitMap::calc_size_in_words(object_positions);
+  for (size_t w = 0; w < special_words; w++) {
+    for (uintx bits = _image_slots[words + w]; bits != 0; bits &= bits - 1) {
+      HeapWord* addr = bottom() + w * BitsPerWord + count_trailing_zeros(bits);
+      cast_to_oop(addr)->oop_iterate(closure);
+    }
+  }
+  return true;
+}
+
+void ShenandoahHeapRegion::release_image_slots_at_shutdown() {
+  if (_image_slots != nullptr) {
+    FREE_C_HEAP_ARRAY(uintx, _image_slots);
+    _image_slots = nullptr;
+  }
 }
 
 void ShenandoahOpenImageHeapRoots::oops_do(OopClosure* oops_cl, uint worker_id) {
@@ -111,10 +331,19 @@ void ShenandoahOpenImageHeapRoots::oops_do(OopClosure* oops_cl, uint worker_id) 
     ShenandoahWorkerTimingsTracker timer(_phase, ShenandoahPhaseTimings::OpenImageRoots, worker_id);
     ResourceMark rm;
     ShenandoahHeapRegion* r;
+    // A degenerated collection marks and updates the same fixed image
+    // layout. Only collected-heap references can require either operation.
+    const bool cache_slots = UseCompressedOops && !ShenandoahHeap::heap()->mode()->is_generational() &&
+                             oops_cl->reference_iteration_mode() != OopClosure::DO_FIELDS_EXCEPT_REFERENT &&
+                             (_phase == ShenandoahPhaseTimings::conc_mark_roots ||
+                              _phase == ShenandoahPhaseTimings::degen_gc_stw_mark ||
+                              _phase == ShenandoahPhaseTimings::degen_gc_update_roots);
     int i = _max_regions_per_thread;
     while (i > 0 && (r = _regions.next()) != nullptr) {
       if (r->is_open_image_heap_or_metaspace()) {
-        if (!r->is_humongous_continuation()) {
+        if (!r->is_humongous_continuation() &&
+            !(cache_slots && r->is_open_image_heap() && !r->is_humongous_start() &&
+              r->try_scan_image_roots(oops_cl, _unchanged))) {
           HeapWord* t = r->top_acquire();
           HeapWord* obj_addr = r->bottom();
           while (obj_addr < t) {
@@ -137,6 +366,9 @@ void ShenandoahOpenImageHeapRoots::oops_do(OopClosure* oops_cl, uint worker_id) 
 }
 
 ShenandoahOpenImageHeapRoots::~ShenandoahOpenImageHeapRoots() {
+  if (_unchanged != nullptr) {
+    FREE_C_HEAP_ARRAY(uint8_t, _unchanged);
+  }
   assert(_semaphore.value == 0, "semaphore should be zero");
   assert(_processed_regions == open_image_heap_and_metaspace_regions(), "all regions should have been processed");
 }

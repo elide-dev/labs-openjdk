@@ -3244,13 +3244,11 @@ void os::pd_commit_memory_or_exit(char* addr, size_t size,
   }
 }
 
-#ifndef SVM
 void os::Linux::madvise_transparent_huge_pages(void* addr, size_t bytes) {
   // We don't check the return value: madvise(MADV_HUGEPAGE) may not
   // be supported or the memory may already be backed by huge pages.
   ::madvise(addr, bytes, MADV_HUGEPAGE);
 }
-#endif // !SVM
 
 void os::pd_realign_memory(char *addr, size_t bytes, size_t alignment_hint) {
 #ifndef SVM

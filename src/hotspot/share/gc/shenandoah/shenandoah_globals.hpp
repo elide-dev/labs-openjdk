@@ -144,6 +144,8 @@
           "GC mode to use.  Among other things, this defines which "        \
           "barriers are in in use. Possible values are:"                    \
           " satb - snapshot-at-the-beginning concurrent GC (three pass mark-evac-update);"  \
+          " satb-stw-evac - concurrent marking, stop-the-world evacuation;" \
+          " adaptive-svm - Native Image stop-the-world GC with idle heap release;" \
           " passive - stop the world GC only (either degenerated or full);" \
           " generational - generational concurrent GC")                     \
                                                                             \
@@ -284,6 +286,22 @@
           "Unconditionally clear soft references, instead of using any "    \
           "other cleanup policy. This minimizes footprint at expense of"    \
           "more soft reference churn in applications.")                     \
+                                                                            \
+  ni_runtime(uintx, ShenandoahActiveHeapTarget, 0, EXPERIMENTAL,           \
+          "Soft adaptive-svm target for mutable heap usage in bytes. "      \
+          "Zero keeps the automatic allocation policy.")                    \
+                                                                            \
+  ni_runtime(bool, ShenandoahPreferLowRegions, false, EXPERIMENTAL,       \
+          "Reuse low mutator regions with an explicit adaptive-svm "        \
+          "active heap target on variable heaps.")                         \
+                                                                            \
+  ni_runtime(bool, ShenandoahImageHeapPageFilter, false, EXPERIMENTAL,     \
+          "Skip verified file-backed image pages during adaptive-svm "      \
+          "root scans on supported Linux systems.")                         \
+                                                                            \
+  ni_runtime(bool, ShenandoahInitialHeapTHP, false, EXPERIMENTAL,           \
+          "Request transparent huge pages for the initial mutable heap "    \
+          "in adaptive-svm mode on Linux.")                                 \
                                                                             \
   ni_runtime(bool, ShenandoahUncommit, true, EXPERIMENTAL,                  \
           "Allow to uncommit memory under unused regions and metadata. "    \

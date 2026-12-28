@@ -114,6 +114,10 @@ private:
   ShenandoahPhaseTimings::Phase _phase;
   ShenandoahRegionIterator      _regions;
   int                           _max_regions_per_thread;
+  // A fresh snapshot per root phase. Even GC callbacks can update image
+  // references between marking and root adjustment in the same pause.
+  uint8_t*                      _unchanged = nullptr;
+  static uint8_t* snapshot_image_pages();
 #ifdef ASSERT
   int                           _processed_regions;
 #endif

@@ -121,6 +121,13 @@ public:
     _membership[int(p)].set_bit(idx);
   }
 
+#ifdef SVM
+  void assign_empty_regions(size_t first, size_t end) {
+    _membership[int(ShenandoahFreeSetPartitionId::Mutator)].set_range(first, end, true);
+  }
+  void reserve_virgin_tail(size_t count);
+#endif
+
   // Set the Mutator intervals, usage, and capacity according to arguments.  Reset the Collector intervals, used, capacity
   // to represent empty Collector free set.  We use this at the end of rebuild_free_set() to avoid the overhead of making
   // many redundant incremental adjustments to the mutator intervals as the free set is being rebuilt.
@@ -422,6 +429,10 @@ public:
   inline size_t alloc_capacity(size_t idx) const;
 
   void clear();
+
+#ifdef SVM
+  void initialize_empty_heap(size_t first);
+#endif
 
   // Examine the existing free set representation, capturing the current state into var arguments:
   //

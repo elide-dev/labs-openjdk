@@ -61,6 +61,13 @@ void ShenandoahPassiveHeuristics::choose_collection_set_from_regiondata(Shenando
   // Take at least the entire evacuation reserve, and be free to overflow to free space.
   size_t max_capacity = _space_info->max_capacity();
   size_t available = MAX2(max_capacity / 100 * ShenandoahEvacReserve, actual_free);
+#ifdef SVM
+  // A configured reserve can exceed the regions actually available after
+  // a burst. Do not plan to copy more live data than will fit.
+  if (ShenandoahHeap::svm_is_adaptive()) {
+    available = actual_free;
+  }
+#endif // SVM
   size_t max_cset  = (size_t)(available / ShenandoahEvacWaste);
 
   log_info(gc, ergo)("CSet Selection. Actual Free: %zu%s, Max CSet: %zu%s",
