@@ -562,6 +562,12 @@ class HotspotNativeProject(mx_native.NinjaProject):
                                     cpp_vars['CXXFLAGS'].append('-gz=zlib')
                                 asm_vars.update(CC='$GC_LTO_CC')
                                 ar_vars.update(AR='$GC_LTO_AR')
+                            elif lto and target_file_format == 'a':
+                                # Tests link the debug levels. Build them with the compiler that builds the
+                                # product archive, so compiler-specific code paths are the ones that ship.
+                                cpp_vars.update(CXX='$GC_LTO_CXX')
+                                asm_vars.update(CC='$GC_LTO_CC')
+                                ar_vars.update(AR='$GC_LTO_AR')
                             object_files = []
                             for source_file in cpp_sources:
                                 object_file = config.object_file(gc, source_file, debug_level, reference_mode, target_file_format)
