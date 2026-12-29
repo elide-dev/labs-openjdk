@@ -287,7 +287,9 @@ bool ShenandoahHeapRegion::try_scan_image_roots(OopClosure* closure, const uint8
 
   narrowOop* base = (narrowOop*)bottom();
 #if defined(__linux__) && defined(__x86_64__) && defined(__clang__)
-  if (first <= UINT32_MAX && __builtin_cpu_supports("avx512f")) {
+  // The vector walk compares 32-bit slots. Uncompressed builds keep full-width
+  // slots under the same type and must use the scalar walk below.
+  if (sizeof(narrowOop) == sizeof(uint32_t) && first <= UINT32_MAX && __builtin_cpu_supports("avx512f")) {
     if (unchanged != nullptr) {
       unchanged += ((uintptr_t)base - (uintptr_t)SVMIsolateData::_open_image_heap_start_addr) / 4096;
     }
