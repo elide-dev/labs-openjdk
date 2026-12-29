@@ -51,6 +51,7 @@ On Linux AMD64, set `SVM_LTO_MUSL_CC` independently to the musl driver, such as 
 Each driver must select the correct target and sysroot.
 The build looks for the corresponding `clang++` and `llvm-ar` alongside each driver.
 You can override these paths with `SVM_LTO_CXX` and `SVM_LTO_AR` for glibc, or `SVM_LTO_MUSL_CXX` and `SVM_LTO_MUSL_AR` for musl.
+The same compiler also builds the static archives of the other debug levels, without LTO, so tests that link a fastdebug archive exercise the compiler-specific code that ships.
 
 Both reference modes of the G1 and Shenandoah static product libraries then include ThinLTO bitcode and native machine code in each C++ object.
 Assembly files still produce native objects only.
