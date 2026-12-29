@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Build the collector libraries of this checkout with native Bazel and rules_mx."""
+
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+
+ROOT = Path(__file__).resolve().parents[3]
+RULES_MX = "60fc9df5f7f0059abd2f622ffe65b700d681babb"
+SHA256 = "f3dfcd2657b11c87ea8a37ed1c53888e41e3ef56394d83d9a2857df2836d4608"
+
+
+def workspace(cache, source):
+    """Keep generated files and the live checkout link outside the source tree."""
+    work = cache / f"rules_mx-{RULES_MX}"
+    if not work.exists():
+        url = f"https://codeload.github.com/elide-dev/rules_mx/tar.gz/{RULES_MX}"
+        with tempfile.TemporaryDirectory(dir=cache) as stage:
+            archive = Path(stage) / "rules_mx.tar.gz"
+            urllib.request.urlretrieve(url, archive)
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
+                sys.exit("Unexpected rules_mx archive digest")
+            with tarfile.open(archive) as tar:
+                tar.extractall(stage, filter="data")
+            (Path(stage) / work.name).rename(work)
+    return work
+
+
+def project_key():
+    key = os.environ.pop("BUILDBUDDY_API_KEY", "")
+    if key or os.getenv("CI") or os.getenv("LABS_BAZEL_REMOTE") == "off":
+        return key
+    configured = subprocess.run(
+        ["git", "config", "--local", "--path", "--get", "labs.buildbuddyConfig"],
+        cwd=ROOT, stdout=subprocess.PIPE, text=True,
+    ).stdout.strip()
+    rc = ROOT / (configured or "user.bazelrc")
+    if not configured and not rc.is_file():
+        return ""
+    for line in rc.read_text().splitlines():
+        # Accept a project key or a standard BuildBuddy header. Never import other rc options.
+        match = re.fullmatch(
+            r"(?:common|build)\s+--remote_header=(?:x-buildbuddy-api-key=)?([a-zA-Z0-9_.-]+=*)", line.strip()
+        )
+        if match:
+            return match.group(1)
+    sys.exit(f"Expected a BuildBuddy remote header in {rc}")
+
+
+def build_metadata(source):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+
+    commit = git("rev-parse", "HEAD")
+    branch = git("branch", "--show-current")
+    if os.getenv("GITHUB_SHA") == commit and os.getenv("GITHUB_REF_TYPE") == "branch":
+        branch = os.getenv("GITHUB_HEAD_REF") or os.getenv("GITHUB_REF_NAME") or branch
+    metadata = {"COMMIT_SHA": commit}
+    if branch:
+        metadata["BRANCH_NAME"] = branch
+    if os.getenv("GITHUB_ACTOR"):
+        metadata["USER"] = os.environ["GITHUB_ACTOR"]
+    if os.getenv("GITHUB_WORKFLOW"):
+        metadata["TAG_WORKFLOW"] = os.environ["GITHUB_WORKFLOW"]
+    dirty = subprocess.run(["git", "diff-index", "--quiet", "HEAD", "--"], cwd=source).returncode
+    metadata["GIT_TREE_STATUS"] = "Modified" if dirty else "Clean"
+    for name, value in metadata.items():
+        if "\n" in value or "\r" in value:
+            sys.exit(f"Invalid build metadata for {name}")
+        yield "build " + shlex.quote(f"--build_metadata={name}={value}")
+
+
+def remote_profile(key):
+    mode = os.getenv("LABS_BAZEL_REMOTE", "auto")
+    if mode == "auto":
+        if not key:
+            return None
+        mode = "rbe" if (platform.system(), platform.machine()) == ("Linux", "x86_64") else "cache"
+    if mode == "off":
+        return None
+    if mode not in ("rbe", "cache"):
+        sys.exit("LABS_BAZEL_REMOTE must be auto, rbe, cache, or off")
+    if not re.fullmatch(r"[a-zA-Z0-9_.=-]+", key):
+        sys.exit(f"LABS_BAZEL_REMOTE={mode} requires a valid BUILDBUDDY_API_KEY")
+    return "remote" if mode == "rbe" else "elide-cache"
+
+
+def refresh_overlay(work, source, bazel):
+    # rules_mx applies a generated BUILD overlay to the checkout. Regenerate it when
+    # the suite definition or the set of source files changes.
+    digest = hashlib.sha256()
+    for path in sorted((source / "mx.substratevm-gcs").glob("*.py")):
+        digest.update(path.read_bytes())
+    for path in sorted(p.relative_to(source).as_posix() for p in (source / "src").rglob("*") if p.is_file()):
+        digest.update(path.encode() + b"\0")
+    stamp = work / ".labs-openjdk-inputs"
+    if not stamp.exists() or stamp.read_text() != digest.hexdigest():
+        subprocess.run(
+            [work / "tools/generate-suite", "labs_openjdk", source], cwd=work, stdout=sys.stderr, check=True,
+            env={**os.environ, "RULES_MX_GRAPH_BAZEL": bazel},
+        )
+        stamp.write_text(digest.hexdigest())
+
+
+def main(args):
+    bazel = os.getenv("BAZEL_REAL")
+    if not bazel:
+        # Direct invocation (including mise) goes through the same Bazelisk pin.
+        os.chdir(ROOT)
+        os.execvp("bazelisk", ["bazelisk", *args])
+
+    if not args or args[0] in ("--version", "version", "help", "--help"):
+        os.execv(bazel, [bazel, *args])
+    key = project_key()
+
+    # Nested Bazelisk invocations from the rules_mx generator must use this exact binary.
+    os.environ["USE_BAZEL_VERSION"] = bazel
+    profile = remote_profile(key)
+    source = Path(os.getenv("LABS_OPENJDK_SOURCE", ROOT)).resolve()
+    cache_home = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
+    output = Path(os.getenv("BAZEL_OUTPUT_USER_ROOT", cache_home / "bazel/labs-openjdk")).resolve()
+    cache = output / "checkouts" / hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    # All Bazel commands, including the generator's nested builds, read user.bazelrc.
+    # Serialize changes to it and keep credentials out of the workspace and command line.
+    with (cache / "lock").open("a") as lock, tempfile.NamedTemporaryFile("w") as auth:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        work = workspace(cache, source)
+        rc = work / "user.bazelrc"
+        options = [
+            f"startup --output_user_root={shlex.quote(str(output))}",
+            f"import {shlex.quote(str(ROOT / '.bazelrc'))}",
+            f"common --repo_env=RULES_MX_SUITE_LABS_OPENJDK={shlex.quote(str(source))}",
+        ]
+        if repo_cache := os.getenv("BAZEL_REPOSITORY_CACHE"):
+            options.append(f"common --repository_cache={shlex.quote(repo_cache)}")
+        if profile:
+            for header in ("remote", "bes"):
+                auth.write(f"build:elide-cache --{header}_header=x-buildbuddy-api-key={key}\n")
+            auth.flush()
+            options.extend([
+                f"import {shlex.quote(auth.name)}",
+                f"build --config={profile}",
+                *build_metadata(source),
+            ])
+            if os.getenv("CI"):
+                options.append("build --config=ci")
+        try:
+            rc.write_text("\n".join(options) + "\n")
+            refresh_overlay(work, source, bazel)
+            return subprocess.call([bazel, "--nohome_rc", *args], cwd=work)
+        finally:
+            rc.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    # Let the temporary authentication file close on CI cancellation.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    sys.exit(main(sys.argv[1:]))
