@@ -27,6 +27,23 @@ The static library used by native-image depends on whether compressed references
 - `libg1gc-cr.a` or `g1gc-cr.lib`: used if references are compressed
 - `libg1gc-ur.a` or `g1gc-ur.lib`: used if references are uncompressed
 
+### Building with Bazel
+
+`bazelisk` builds the collector libraries of this checkout with [rules_mx](https://github.com/elide-dev/rules_mx), using the Banda build of Bazel pinned in `.bazeliskrc`:
+
+```sh
+bazelisk build @labs_openjdk//:SVM_SHENANDOAHGC @labs_openjdk//:SVM_G1GC
+bazelisk build @labs_openjdk//:hotspot/libshenandoahgc-cr.a
+```
+
+The launcher in `ci/elide/bin/bazel` downloads the pinned rules_mx revision, regenerates its BUILD overlay when the suite or the set of source files changes, and runs Bazel there. With a BuildBuddy key for the `elide-dev` organization, Linux x86-64 builds run on the Elide cluster and other hosts use the remote cache. Supply the key in `BUILDBUDDY_API_KEY`, or name an rc file that holds it:
+
+```sh
+git config --local labs.buildbuddyConfig ~/.bazelrc
+```
+
+Set `LABS_BAZEL_REMOTE` to `rbe`, `cache` or `off` to choose explicitly. Bazel compiles with clang and a glibc 2.34 sysroot, so the archives are not byte-identical to the ones `mx build` produces. Releases still use `mx build`.
+
 ### Building Linux Static Libraries With ThinLTO
 
 Set `SVM_LTO_CC` to the absolute path of the glibc Clang driver before you run `mx build` on Linux AMD64 or AArch64.
