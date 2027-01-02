@@ -74,6 +74,11 @@ class ShenandoahSVMMarkRefsClosure : public ShenandoahMarkRefsSuperClosure {
   const uint _worker_id;
   const uintptr_t _first_collected;
 
+  // Keep a short chain private to avoid publishing and fencing each
+  // child. Wider frontiers still spill to the stealable worker queue.
+  ShenandoahMarkTask _local[8];
+  uint _local_size = 0;
+
 public:
   ShenandoahSVMMarkRefsClosure(ShenandoahMark* mark, ShenandoahObjToScanQueue* q, ShenandoahReferenceProcessor* rp,
                                ShenandoahLiveData* live_data, uint worker_id) :
@@ -117,9 +122,27 @@ public:
       }
       return true;
     }
+    if (_local_size < ARRAY_SIZE(_local)) {
+      _local[_local_size++] = task;
+      return true;
+    }
     return _queue->push(task);
   }
+
+  bool pop_local(ShenandoahMarkTask& task) {
+    if (_local_size == 0) {
+      return false;
+    }
+    task = _local[--_local_size];
+    return true;
+  }
 };
+
+static inline bool pop_mark_task(ShenandoahSVMMarkRefsClosure* cl, ShenandoahObjToScanQueue* q, ShenandoahMarkTask& task) {
+  // Only the non-cancellable STW closure owns private tasks. Always
+  // drain these before stealing or offering termination.
+  return cl->pop_local(task) || q->pop(task);
+}
 #endif // SVM
 
 template <ShenandoahGenerationType GENERATION, bool CANCELLABLE, StringDedupMode STRING_DEDUP>
@@ -204,6 +227,11 @@ void ShenandoahMark::mark_loop(uint worker_id, TaskTerminator* terminator, Shena
   }
 }
 
+template <class T>
+static inline bool pop_mark_task(T* cl, ShenandoahObjToScanQueue* q, ShenandoahMarkTask& task) {
+  return q->pop(task);
+}
+
 template <class T, ShenandoahGenerationType GENERATION, bool CANCELLABLE, StringDedupMode STRING_DEDUP>
 void ShenandoahMark::mark_loop_work(T* cl, ShenandoahLiveData* live_data, uint worker_id, TaskTerminator *terminator, StringDedup::Requests* const req) {
   uintx stride = ShenandoahMarkLoopStride;
@@ -265,7 +293,7 @@ void ShenandoahMark::mark_loop_work(T* cl, ShenandoahLiveData* live_data, uint w
 
     uint work = 0;
     for (uint i = 0; i < stride; i++) {
-      if (q->pop(t) ||
+      if (pop_mark_task(cl, q, t) ||
           queues->steal(worker_id, t)) {
         do_task<T, GENERATION, STRING_DEDUP>(q, cl, live_data, req, &t, worker_id);
         work++;

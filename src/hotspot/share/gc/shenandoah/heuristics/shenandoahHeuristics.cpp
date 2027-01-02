@@ -115,6 +115,9 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
 #ifdef SVM
   const bool defer_evacuation = ShenandoahHeap::svm_stw_evacuation() && !heap->is_degenerated_gc_in_progress();
   size_t deferred_garbage = 0;
+  size_t committed_free = 0;
+  size_t occupied_regions = 0;
+  size_t occupied_bytes = 0;
 #endif // SVM
 
   size_t total_garbage = 0;
@@ -133,8 +136,14 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
       // We don't collect the image heap and the metaspace
       continue;
     }
-#endif // SVM
 
+    if (region->is_empty_committed()) {
+      committed_free++;
+    } else if (!region->is_empty()) {
+      occupied_regions++;
+      occupied_bytes += region->used();
+    }
+#endif // SVM
     size_t garbage = region->garbage();
     total_garbage += garbage;
 
@@ -207,6 +216,31 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
 
   bool select_candidates = immediate_percent <= ShenandoahImmediateThreshold;
 #ifdef SVM
+  // In a scheduled STW cycle the empty collection set already takes the
+  // no-forwarding path. Only take it when recycling whole regions covers
+  // the next refill window and leaves the evacuation reserve untouched.
+  // Count occupied regions (including tails) against the turnover limit,
+  // but use actual used bytes for the refill credit, as in svm_refill_pressure.
+  if (select_candidates && cand_idx != 0 && ShenandoahHeap::svm_is_adaptive() &&
+      ShenandoahActiveHeapTarget != 0 && FLAG_IS_DEFAULT(ShenandoahImmediateThreshold) &&
+      heap->gc_cause() == GCCause::_shenandoah_adaptive_svm && heap->is_degenerated_gc_in_progress() &&
+      !heap->has_forwarded_objects() && heap->svm_trace_workers() == 0) {
+    const size_t target = ShenandoahActiveHeapTarget;
+    const size_t region_size = ShenandoahHeapRegion::region_size_bytes();
+    const size_t retained = occupied_bytes - immediate_garbage;
+    const size_t footprint = (occupied_regions - immediate_regions) * region_size;
+    const size_t available = (committed_free + immediate_regions) * region_size;
+    const size_t reserve = heap->soft_max_capacity() / 100 * ShenandoahEvacReserve;
+    const size_t refill = target - MIN2(retained, target);
+    const size_t stranded = footprint - (occupied_bytes - total_garbage);
+    if (footprint <= target / 2 && stranded <= target / 8 &&
+        available >= refill && available - refill >= reserve + region_size) {
+      select_candidates = false;
+    }
+    log_info(gc, ergo)("Adaptive STW: immediate %zuK, committed free %zuK, retained %zuK, stranded %zuK, "
+                       "refill %zuK, reserve %zuK, defer %s", immediate_garbage / K, committed_free * region_size / K,
+                       retained / K, stranded / K, refill / K, reserve / K, BOOL_TO_STR(!select_candidates));
+  }
   // Only an automatic Truffle idle trace has a worker override. An abundance
   // of completely dead regions can hide sparse survivors at the end of a
   // burst. Consider packing them if the garbage exceeds both the live data
