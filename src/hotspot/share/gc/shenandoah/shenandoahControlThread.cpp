@@ -67,7 +67,8 @@ void ShenandoahControlThread::run_service() {
   const size_t idle_slack = 1 * M;
   const bool satb = ShenandoahHeap::svm_satb_mode();
   const bool adaptive_svm = ShenandoahHeap::svm_is_adaptive();
-  const bool trim_idle = ShenandoahUncommit && (satb || adaptive_svm);
+  const bool adaptive_stw = ShenandoahHeap::svm_adaptive_stw();
+  const bool trim_idle = heap->svm_automatic_gc() && ShenandoahUncommit && (satb || adaptive_svm);
   const bool stw_evacuation = ShenandoahHeap::svm_stw_evacuation();
   const bool suppress_empty_cycles = stw_evacuation && (strcmp(ShenandoahGCHeuristics, "adaptive") == 0 ||
                                                         strcmp(ShenandoahGCHeuristics, "static") == 0);
@@ -138,10 +139,16 @@ void ShenandoahControlThread::run_service() {
         // Unload and clean up everything
         heap->set_unload_classes(heuristics->can_unload_classes());
       }
-    } else {
+    } else SVM_ONLY(if (heap->svm_automatic_gc())) {
       // Potential normal cycle: ask heuristics if it wants to act
 #ifdef SVM
-      if (stw_evacuation && heuristics->svm_evacuation_needed() && ShenandoahDegeneratedGC) {
+      size_t allocated, target;
+      if (adaptive_svm && !adaptive_stw && strcmp(ShenandoahGCHeuristics, "static") != 0 &&
+          heap->svm_refill_pressure(allocated, target)) {
+        heuristics->log_trigger("Allocated %zuK since last cycle, target %zuK", allocated / K, target / K);
+        mode = default_mode;
+        cause = default_cause;
+      } else if (stw_evacuation && heuristics->svm_evacuation_needed() && ShenandoahDegeneratedGC) {
         heuristics->log_trigger("Recover space in partially live regions");
         mode = stw_degenerated;
         degen_point = ShenandoahGC::_degenerated_outside_cycle;
@@ -204,9 +211,8 @@ void ShenandoahControlThread::run_service() {
 #endif
 
 #ifdef SVM
-    // The image has no concurrent barriers. This also covers implicit GC
-    // requests and the last collection before returning idle memory.
-    if (adaptive_svm && mode == concurrent_normal) {
+    // Only legacy images and explicit stop-the-world requests need this conversion.
+    if (adaptive_stw && mode == concurrent_normal) {
       mode = ShenandoahDegeneratedGC ? stw_degenerated : stw_full;
       degen_point = ShenandoahGC::_degenerated_outside_cycle;
       if (cause == default_cause) {
@@ -243,7 +249,7 @@ void ShenandoahControlThread::run_service() {
 
 #ifdef SVM
       // Keep pressure visible to refilling mutators until the actual pause.
-      if (ShenandoahActiveHeapTarget == 0)
+      if (ShenandoahActiveHeapTarget == 0 || mode == concurrent_normal)
 #endif // SVM
       {
         heap->reset_bytes_allocated_since_gc_start();
@@ -263,7 +269,7 @@ void ShenandoahControlThread::run_service() {
       switch (mode) {
         case concurrent_normal:
 #ifdef SVM
-          guarantee(!adaptive_svm, "Concurrent collection requires barriers");
+          guarantee(!adaptive_stw, "Concurrent collection requires barriers");
 #endif // SVM
           service_concurrent_normal_cycle(cause);
           break;

@@ -310,6 +310,8 @@ private:
   static const jlong SvmGCThreadsStartDelayMillis = 1000;
 
   volatile bool _svm_defer_vm_thread;
+  bool _svm_automatic_gc = true;
+  bool _svm_explicit_gc = true;
   volatile int _svm_gc_threads_state;
   size_t _svm_gc_threads_alloc_threshold;
   jlong _svm_gc_threads_start_deadline;
@@ -628,6 +630,12 @@ public:
 
 #ifdef SVM
   static bool svm_is_adaptive();
+  static bool svm_adaptive_stw();
+  bool svm_automatic_gc() const { return _svm_automatic_gc; }
+  bool svm_accept_gc(GCCause::Cause cause) const {
+    return _svm_automatic_gc || (_svm_explicit_gc &&
+           (GCCause::is_user_requested_gc(cause) || GCCause::is_serviceability_requested_gc(cause)));
+  }
   bool svm_refill_pressure(size_t& allocated, size_t& target) const;
   void svm_notify_truffle_compilation() { Atomic::inc(&_svm_truffle_requests); }
   void svm_notify_truffle_compilation_finished() { Atomic::inc(&_svm_truffle_completions); }
