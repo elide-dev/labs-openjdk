@@ -468,7 +468,8 @@ EXPORT_FOR_SVM void svm_gc_defer_vm_thread(bool defer) {
 EXPORT_FOR_SVM void svm_gc_collect(int cause) {
   IsolateThread* thread = IsolateThread::current();
   assert(thread->has_status_vm(), "unexpected thread state");
-  if (!DisableExplicitGC) {
+  // Filter hints before the bridge normalizes requests to System.gc().
+  if (!DisableExplicitGC && ShenandoahHeap::heap()->svm_accept_gc(static_cast<GCCause::Cause>(cause))) {
     SVMGlobalData::_transition_vm_to_native(thread);
     Universe::heap()->collect(GCCause::_java_lang_system_gc);
     assert(thread->has_status_native_or_safepoint(), "must be");

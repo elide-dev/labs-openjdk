@@ -677,7 +677,13 @@ void ShenandoahHeap::initialize_controller() {
 
 #ifdef SVM
 bool ShenandoahHeap::svm_is_adaptive() {
-  return strcmp(ShenandoahGCMode, "adaptive-svm") == 0;
+  return strcmp(ShenandoahGCMode, "adaptive-svm") == 0 || strcmp(ShenandoahGCMode, "adaptive-svm-satb") == 0;
+}
+
+bool ShenandoahHeap::svm_adaptive_stw() {
+  // Older images have no SATB or load barriers. Never run them concurrently.
+  return strcmp(ShenandoahGCMode, "adaptive-svm") == 0 ||
+         (svm_is_adaptive() && strcmp(ShenandoahCollectionPolicy, "stw") == 0);
 }
 
 bool ShenandoahHeap::svm_refill_pressure(size_t& allocated, size_t& target) const {
@@ -777,6 +783,9 @@ void ShenandoahHeap::svm_start_controller() {
 }
 
 void ShenandoahHeap::svm_start_gc_threads() {
+  if (!_svm_explicit_gc) {
+    return;
+  }
   if (Atomic::cmpxchg(&_svm_gc_threads_state, (int) svm_gc_threads_deferred, (int) svm_gc_threads_starting) != svm_gc_threads_deferred) {
     // Another thread starts or started it, or the isolate shuts down. No need to wait for the other thread:
     // requests are recorded in the controller, and the control thread sees them when it runs.
@@ -811,12 +820,31 @@ void ShenandoahHeap::print_init_logger() const {
 }
 
 void ShenandoahHeap::initialize_mode() {
+#ifdef SVM
+  if (ShenandoahCollectionPolicy == nullptr ||
+      (strcmp(ShenandoahCollectionPolicy, "concurrent") != 0 &&
+       strcmp(ShenandoahCollectionPolicy, "stw") != 0 && strcmp(ShenandoahCollectionPolicy, "explicit") != 0 &&
+       strcmp(ShenandoahCollectionPolicy, "off") != 0)) {
+    vm_exit_during_initialization("ShenandoahCollectionPolicy must be concurrent, stw, explicit or off");
+  }
+  if (!FLAG_IS_DEFAULT(ShenandoahCollectionPolicy) &&
+      (ShenandoahGCMode == nullptr || strcmp(ShenandoahGCMode, "adaptive-svm-satb") != 0)) {
+    vm_exit_during_initialization("ShenandoahCollectionPolicy requires a barrier-enabled adaptive-svm image");
+  }
+#endif // SVM
   if (ShenandoahGCMode != nullptr) {
     if (strcmp(ShenandoahGCMode, "satb") == 0) {
       _gc_mode = new ShenandoahSATBMode();
 #ifdef SVM
     } else if (svm_is_adaptive()) {
-      _gc_mode = new ShenandoahAdaptiveSVMMode();
+      _svm_explicit_gc = strcmp(ShenandoahCollectionPolicy, "off") != 0;
+      _svm_automatic_gc = _svm_explicit_gc && strcmp(ShenandoahCollectionPolicy, "explicit") != 0;
+      if (svm_adaptive_stw()) {
+        _gc_mode = new ShenandoahAdaptiveSVMMode();
+      } else {
+        _gc_mode = new ShenandoahSATBMode();
+      }
+      log_info(gc, init)("Adaptive SVM collection policy: %s", svm_adaptive_stw() ? "stw" : ShenandoahCollectionPolicy);
     } else if (svm_stw_evacuation()) {
       // A distinct hosted mode also prevents an older library from starting an
       // image built without strong load barriers as ordinary concurrent SATB.
@@ -1318,7 +1346,7 @@ HeapWord* ShenandoahHeap::allocate_new_tlab(size_t min_size,
     // for unused tails. The triggering object and its reserve must fit.
     const size_t limit = 256 * K / HeapWordSize;
     requested_size = MIN2(requested_size, MAX2(min_size, limit));
-  } else if (ShenandoahActiveHeapTarget != 0 && svm_are_gc_threads_started() &&
+  } else if (_svm_automatic_gc && ShenandoahActiveHeapTarget != 0 && svm_are_gc_threads_started() &&
              Thread::is_VM_thread_started() && Thread::current()->is_Java_thread() && !Thread::current()->is_VM_thread() &&
              !ShenandoahThreadLocalData::is_service_thread()) {
     // The old buffer has been retired. Never block between granting the
@@ -1382,7 +1410,8 @@ HeapWord* ShenandoahHeap::allocate_memory(ShenandoahAllocRequest& req) {
     }
 
 #ifdef SVM
-    if (bootstrap && result == nullptr) {
+    // Never queue a recovery cycle or wait for the controller in explicit/off mode.
+    if ((bootstrap || !_svm_automatic_gc) && result == nullptr) {
       req.set_actual_size(0);
       increase_used(req);
       return nullptr;
@@ -1451,7 +1480,7 @@ HeapWord* ShenandoahHeap::allocate_memory(ShenandoahAllocRequest& req) {
   increase_used(req);
 
 #ifdef SVM
-  if (in_new_region && req.is_mutator_alloc() && Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
+  if (_svm_automatic_gc && in_new_region && req.is_mutator_alloc() && Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
     svm_start_gc_threads_after_allocation();
   }
 #endif // SVM
@@ -2095,6 +2124,9 @@ void ShenandoahHeap::collect_as_vm_thread(GCCause::Cause cause) {
 
 void ShenandoahHeap::collect(GCCause::Cause cause) {
 #ifdef SVM
+  if (!svm_accept_gc(cause)) {
+    return;
+  }
   // A VM operation records the request without waiting for a cycle. Start the controller here too,
   // since there need not be another allocation to trigger startup after the operation returns.
   svm_ensure_gc_threads_started();

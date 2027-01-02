@@ -145,9 +145,13 @@
           "barriers are in in use. Possible values are:"                    \
           " satb - snapshot-at-the-beginning concurrent GC (three pass mark-evac-update);"  \
           " satb-stw-evac - concurrent marking, stop-the-world evacuation;" \
-          " adaptive-svm - Native Image stop-the-world GC with idle heap release;" \
+          " adaptive-svm - legacy Native Image stop-the-world GC;"           \
+          " adaptive-svm-satb - Native Image adaptive GC with barriers;"      \
           " passive - stop the world GC only (either degenerated or full);" \
           " generational - generational concurrent GC")                     \
+                                                                            \
+  ni_runtime(ccstr, ShenandoahCollectionPolicy, "concurrent",              \
+          "Adaptive SVM policy: concurrent, stw, explicit or off.")          \
                                                                             \
   ni_runtime(ccstr, ShenandoahGCHeuristics, "adaptive",                     \
           "GC heuristics to use. This fine-tunes the GC mode selected, "    \
