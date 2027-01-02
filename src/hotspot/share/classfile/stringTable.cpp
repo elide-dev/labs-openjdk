@@ -52,6 +52,7 @@
 #include "runtime/interfaceSupport.inline.hpp"
 #include "runtime/mutexLocker.hpp"
 #include "runtime/safepointVerifiers.hpp"
+#include "runtime/synchronizer.hpp"
 #include "runtime/timerTrace.hpp"
 #include "runtime/trimNativeHeap.hpp"
 #include "runtime/vmOperations.hpp"
@@ -535,6 +536,41 @@ oop StringTable::intern(const StringWrapper& name, TRAPS) {
   return do_intern(name, hash, THREAD);
 }
 
+#if INCLUDE_JVMCI
+// Match SubstrateVM IdentityHashCodeSupport.identityHashCodeFromValueHash.
+// Java sign-extends the int before mixing. FastHashCode keeps an existing hash.
+static void request_image_hash(JavaThread* thread, oop object, uint32_t hash) {
+  uint64_t z = static_cast<uint64_t>(static_cast<int32_t>(hash)) ^ 0x5deece66dULL;
+  z = (z ^ (z >> 33)) * 0x62a9d9ed799705f5ULL;
+  z = (z ^ (z >> 28)) * 0xcb24d0a5c88c35b3ULL;
+  intptr_t requested = (z >> 33) & markWord::hash_mask;
+  if (requested == 0) {
+    requested = 1;
+  }
+  ObjectSynchronizer::FastHashCode(thread, object, &requested);
+}
+
+static void request_string_image_hashes(JavaThread* thread, Handle string) {
+  // Even a zero content hash has a stable identity hash. SubstrateVM
+  // still stores it explicitly, since zero also denotes an uncached hash.
+  request_image_hash(thread, string(), java_lang_String::hash_code(string()));
+
+  // Match IdentityHashCodeSupport.byteArrayValueHash, sampling the first
+  // and last 32 bytes without overlap.
+  typeArrayOop bytes = java_lang_String::value(string());
+  int length = bytes->length();
+  uint32_t array_hash = length ^ 0x6a09e667U;
+  int head = MIN2(length, 32);
+  for (int i = 0; i < head; i++) {
+    array_hash = array_hash * 31 + bytes->byte_at(i);
+  }
+  for (int i = MAX2(head, length - 32); i < length; i++) {
+    array_hash = array_hash * 31 + bytes->byte_at(i);
+  }
+  request_image_hash(thread, bytes, array_hash);
+}
+#endif
+
 oop StringTable::do_intern(const StringWrapper& name, uintx hash, TRAPS) {
   HandleMark hm(THREAD);  // cleanup strings created
   Handle string_h = handle_from_wrapped_string(name, CHECK_NULL);
@@ -548,6 +584,12 @@ oop StringTable::do_intern(const StringWrapper& name, uintx hash, TRAPS) {
   if (StringDedup::is_enabled()) {
     StringDedup::notify_intern(string_h());
   }
+
+#if INCLUDE_JVMCI
+  if (JVMCIUseStableInternedStringHashes) {
+    request_string_image_hashes(THREAD, string_h);
+  }
+#endif
 
   StringTableLookupOop lookup(THREAD, hash, string_h);
   StringTableGet stg(THREAD);

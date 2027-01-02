@@ -526,6 +526,7 @@ bool JVMCIGlobals::check_jvmci_flags_are_consistent() {
   CHECK_NOT_SET(JVMCILibDumpJNIConfig,                         EnableJVMCI)
   CHECK_NOT_SET(JVMCIClassIdentityHashCodeFile,                EnableJVMCI)
   CHECK_NOT_SET(JVMCIUseStableClassIdentityHashCodes,          EnableJVMCI)
+  CHECK_NOT_SET(JVMCIUseStableInternedStringHashes,            EnableJVMCI)
   CHECK_NOT_SET(JVMCIUseStableGeneratedClassIdentityHashCodes, EnableJVMCI)
 
 #ifndef COMPILER2
@@ -593,6 +594,7 @@ bool JVMCIGlobals::enable_jvmci_product_mode(JVMFlagOrigin origin, bool use_graa
     "JVMCILibDumpJNIConfig",
     "JVMCIClassIdentityHashCodeFile",
     "JVMCIUseStableClassIdentityHashCodes",
+    "JVMCIUseStableInternedStringHashes",
     "JVMCIUseStableGeneratedClassIdentityHashCodes",
     "UseJVMCINativeLibrary",
     "JVMCINativeLibraryThreadFraction",

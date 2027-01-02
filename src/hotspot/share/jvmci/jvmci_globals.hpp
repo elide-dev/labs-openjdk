@@ -153,6 +153,10 @@ class fileStream;
           "File containing identity hash codes to install in newly created "\
           "Class mirrors")                                                  \
                                                                             \
+  product(bool, JVMCIUseStableInternedStringHashes, false,                  \
+          EXPERIMENTAL, "Request value-derived identity hashes for newly "  \
+          "interned strings and their backing arrays in image builders")    \
+                                                                            \
   product(bool, JVMCIUseStableClassIdentityHashCodes, false,                \
           EXPERIMENTAL, "Derive class mirror identity hashes from loader "  \
           "and class names when no archived hash is supplied")              \
