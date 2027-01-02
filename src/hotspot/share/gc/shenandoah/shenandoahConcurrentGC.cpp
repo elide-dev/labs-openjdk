@@ -461,7 +461,7 @@ void ShenandoahConcurrentGC::entry_mark() {
   EventMark em("%s", msg);
 
   ShenandoahWorkerScope scope(heap->workers(),
-                              ShenandoahWorkerPolicy::calc_workers_for_conc_marking(),
+                              heap->shenandoah_policy()->workers_for_concurrent_scan(ShenandoahWorkerPolicy::calc_workers_for_conc_marking()),
                               "concurrent marking");
 
   heap->try_inject_alloc_failure();
@@ -564,7 +564,7 @@ void ShenandoahConcurrentGC::entry_evacuate() {
   EventMark em("%s", msg);
 
   ShenandoahWorkerScope scope(heap->workers(),
-                              ShenandoahWorkerPolicy::calc_workers_for_conc_evac(),
+                              heap->shenandoah_policy()->workers_for_concurrent_scan(ShenandoahWorkerPolicy::calc_workers_for_conc_evac()),
                               "concurrent evacuation");
 
   heap->try_inject_alloc_failure();
@@ -602,7 +602,7 @@ void ShenandoahConcurrentGC::entry_update_refs() {
   EventMark em("%s", msg);
 
   ShenandoahWorkerScope scope(heap->workers(),
-                              ShenandoahWorkerPolicy::calc_workers_for_conc_update_ref(),
+                              heap->shenandoah_policy()->workers_for_concurrent_scan(ShenandoahWorkerPolicy::calc_workers_for_conc_update_ref()),
                               "concurrent reference update");
 
   heap->try_inject_alloc_failure();

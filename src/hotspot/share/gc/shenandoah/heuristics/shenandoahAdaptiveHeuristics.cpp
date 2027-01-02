@@ -261,6 +261,47 @@ bool ShenandoahAdaptiveHeuristics::should_start_gc() {
     return true;
   }
 
+#ifdef SVM
+  // The soft maximum can be much larger than an isolate's working set.
+  // With adaptive single-generation heuristics, try to reuse regions before
+  // touching the entire reservation. Never delay the usual adaptive triggers.
+  ShenandoahHeap* const heap = ShenandoahHeap::heap();
+  if (heap->svm_use_adaptive_footprint()) {
+    // Allocation counts include unused tails of humongous regions. Count them
+    // in the occupied space too when estimating how much survived the cycle.
+    const size_t used = _space_info->used();
+    const size_t waste = heap->global_generation()->get_humongous_waste();
+    const size_t occupied = used + waste;
+    const size_t retained = occupied - MIN2(occupied, allocated);
+    // Allow a turnover of the retained space plus a quarter for bursts. Use
+    // the minimum free reserve (capped at 64 MiB) as a floor for small live sets.
+    // An explicit adaptive policy favors throughput. Allow a larger
+    // allocation window before reusing low regions, without lowering Xmx
+    // or delaying a pressure-triggered collection.
+    const size_t floor = FLAG_IS_DEFAULT(ShenandoahGCHeuristics) ? MIN2(min_threshold, 64 * M) : 256 * M;
+    const size_t growth = MAX2(floor, retained + retained / 4);
+    // Normally wait five average cycle durations between discretionary cycles.
+    // When tails alone exceed the free reserve and cannot be explained by
+    // retained objects, allow earlier reuse of contiguous regions. Still give
+    // mutators one cycle duration and respect the caller's minimum heap.
+    const bool tail_pressure = waste > min_threshold && waste > retained;
+    // A slow first mark must not allow many turnovers of a small live
+    // set before the next cycle. Even then reserve one cycle for mutators.
+    const bool burst = allocated / 3 >= growth;
+    const double min_interval = (tail_pressure || burst ? 1 : 5) * _gc_cycle_time_history->davg();
+    // used() measures the collected heap. The reservation also includes
+    // the image heap and metaspace, which must not delay the first cycle.
+    const size_t reserved = SVMGlobalData::image_heap_and_metaspace_size();
+    const size_t minimum = heap->min_capacity() - MIN2(reserved, heap->min_capacity());
+    if (used > minimum && allocated > growth &&
+        os::elapsedTime() - _last_cycle_end >= min_interval) {
+      log_trigger("Allocated %zuK since last cycle, footprint target %zuK, humongous waste %zuK", allocated / K, growth / K, waste / K);
+      accept_trigger_with_type(OTHER);
+      return true;
+    }
+  }
+#endif // SVM
+
   // Check if we need to learn a bit about the application
   const size_t max_learn = ShenandoahLearningSteps;
   if (_gc_times_learned < max_learn) {

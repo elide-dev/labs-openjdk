@@ -65,6 +65,7 @@ class ShenandoahCodeRootSet {
   bool remove(nmethod* method);
   bool contains(nmethod* method);
   void clear();
+  void release_at_shutdown();
 
   // Prepare for MT iteration. Must be called before nmethods_do.
   void reset_table_scanner();

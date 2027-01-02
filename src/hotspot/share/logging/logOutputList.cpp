@@ -88,7 +88,7 @@ void LogOutputList::clear() {
   wait_until_no_readers();
   while (cur != nullptr) {
     LogOutputNode* next = cur->_next;
-    delete cur;
+    delete_node(cur);
     cur = next;
   }
 }
@@ -116,11 +116,26 @@ void LogOutputList::remove_output(LogOutputList::LogOutputNode* node) {
   assert(found, "Node to be removed should always be found");
 
   wait_until_no_readers();
+  delete_node(node);
+}
+
+void LogOutputList::delete_node(LogOutputNode* node) {
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  if (node == &_first_output) {
+    return;
+  }
+#endif // SVM && INCLUDE_SHENANDOAHGC
   delete node;
 }
 
 void LogOutputList::add_output(LogOutput* output, LogLevelType level) {
+#if defined(SVM) && INCLUDE_SHENANDOAHGC
+  // A replacement is added before unlinking the old node. Only reuse the embedded
+  // node on an empty list, after clear/remove_output has waited for readers.
+  LogOutputNode* node = _level_start[LogLevel::Last] == nullptr ? &_first_output : new LogOutputNode();
+#else
   LogOutputNode* node = new LogOutputNode();
+#endif // SVM && INCLUDE_SHENANDOAHGC
   node->_value = output;
   node->_level = level;
 

@@ -109,11 +109,39 @@
 #include "gc/shenandoah/shenandoahJfrSupport.hpp"
 #endif
 #ifdef SVM
+#include "gc/shared/workerUtils.hpp"
 #include "svmGlobalData.hpp"
 #include "svmHeapAddressSpace.hpp"
 #endif
 
 namespace svm_gc {
+
+#if defined(SVM) && defined(__linux__)
+// Sanitized applications can link the same collector archive as ordinary images.
+extern "C" void __lsan_register_root_region(const void*, size_t) __attribute__((weak));
+extern "C" void __lsan_unregister_root_region(const void*, size_t) __attribute__((weak));
+
+static bool has_lsan_root_regions() {
+  return __lsan_register_root_region != nullptr && __lsan_unregister_root_region != nullptr;
+}
+#endif
+
+#ifdef SVM
+// A worker can consume more than one dispatch ticket. The barrier ensures every
+// thread has attached before the first GC state change after growing the pool.
+class ShenandoahStartWorkersTask : public WorkerTask {
+  WorkerThreadsBarrierSync _attached;
+
+public:
+  explicit ShenandoahStartWorkersTask(uint count) : WorkerTask("Shenandoah Start Workers") {
+    _attached.set_n_workers(count);
+  }
+
+  void work(uint worker_id) override {
+    _attached.enter();
+  }
+};
+#endif // SVM
 
 class ShenandoahPretouchHeapTask : public WorkerTask {
 private:
@@ -262,6 +290,23 @@ jint ShenandoahHeap::initialize() {
   if (!_heap_region_special) {
     os::commit_memory_or_exit(sh_rs.base() SVM_ONLY( + image_heap_size), _initial_size SVM_ONLY( - image_heap_size), heap_alignment, false,
                               "Cannot commit heap memory");
+#ifdef SVM
+    if (ShenandoahInitialHeapTHP) {
+#ifdef __linux__
+      if (!svm_is_adaptive()) {
+        vm_exit_during_initialization("ShenandoahInitialHeapTHP requires adaptive-svm mode");
+      }
+      // Advise only the initially committed mutable mapping. The kernel
+      // chooses the page size on fault. Later commits, including reuse
+      // after idle uncommit, keep the ordinary per-region policy.
+      if (_initial_size > image_heap_size) {
+        os::Linux::madvise_transparent_huge_pages(sh_rs.base() + image_heap_size, _initial_size - image_heap_size);
+      }
+#else
+      vm_exit_during_initialization("ShenandoahInitialHeapTHP requires Linux");
+#endif
+    }
+#endif // SVM
   }
 
   BarrierSet::set_barrier_set(new ShenandoahBarrierSet(this, _heap_region));
@@ -385,6 +430,16 @@ jint ShenandoahHeap::initialize() {
   //
   size_t region_align = align_up(sizeof(ShenandoahHeapRegion), SHENANDOAH_CACHE_LINE_SIZE);
   size_t region_storage_size_orig = region_align * _num_regions;
+#ifdef SVM
+  // These zero-filled tables have the same lifetime as the descriptors. Reserve and commit
+  // them together, leaving the entries for virgin regions untouched until first use.
+  const size_t regions_offset = region_storage_size_orig;
+  const size_t affiliations_offset = regions_offset + _num_regions * sizeof(ShenandoahHeapRegion*);
+  const size_t liveness_offset = align_up(affiliations_offset + _num_regions * sizeof(uint8_t), SHENANDOAH_CACHE_LINE_SIZE);
+  const size_t liveness_stride = align_up(_num_regions * sizeof(ShenandoahLiveData), SHENANDOAH_CACHE_LINE_SIZE);
+  guarantee(_max_workers <= (SIZE_MAX - liveness_offset - region_page_size) / liveness_stride, "Region storage overflow");
+  region_storage_size_orig = liveness_offset + _max_workers * liveness_stride;
+#endif // SVM
   size_t region_storage_size = align_up(region_storage_size_orig,
                                         MAX2(region_page_size, os::vm_allocation_granularity()));
 
@@ -407,9 +462,11 @@ jint ShenandoahHeap::initialize() {
     const size_t cset_size = align_up(((size_t) sh_rs.base() + sh_rs.size()) >> ShenandoahHeapRegion::region_size_bytes_shift(), cset_align);
     const size_t cset_page_size = os::vm_page_size();
 
+    ReservedSpace cset_rs;
+#ifndef SVM
+    // Native Image barriers load the full map pointer from the thread.
     uintptr_t min = round_up_power_of_2(cset_align);
     uintptr_t max = (1u << 30u);
-    ReservedSpace cset_rs;
 
     for (uintptr_t addr = min; addr <= max; addr <<= 1u) {
       char* req_addr = (char*)addr;
@@ -422,6 +479,7 @@ jint ShenandoahHeap::initialize() {
       }
     }
 
+#endif // !SVM
     if (_collection_set == nullptr) {
       cset_rs = MemoryReserver::reserve(cset_size, cset_align, os::vm_page_size(), mtGC);
       if (!cset_rs.is_reserved()) {
@@ -443,10 +501,17 @@ jint ShenandoahHeap::initialize() {
   // Zero-filled memory that is only touched when it is written: the entries of virgin regions stay
   // null and FREE (0) without being written (see _materialized_regions).
   STATIC_ASSERT(ShenandoahAffiliation::FREE == 0);
-  _regions = MmapArrayAllocator<ShenandoahHeapRegion*>::allocate(_num_regions, mtGC);
-  _affiliations = MmapArrayAllocator<uint8_t>::allocate(_num_regions, mtGC);
+  _regions = reinterpret_cast<ShenandoahHeapRegion**>(region_storage.base() + regions_offset);
+  _affiliations = reinterpret_cast<uint8_t*>(region_storage.base() + affiliations_offset);
   _region_storage = region_storage.base();
   _region_storage_stride = region_align;
+#ifdef __linux__
+  // Standalone images can exit with a live isolate. LeakSanitizer cannot otherwise
+  // follow code root table owners in these mmap-backed region descriptors.
+  if (has_lsan_root_regions()) {
+    __lsan_register_root_region(_region_storage, region_align * _num_regions);
+  }
+#endif
 #endif // !SVM
 
   {
@@ -496,14 +561,20 @@ jint ShenandoahHeap::initialize() {
     }
 #ifdef SVM
     Atomic::release_store(&_materialized_regions, eager_regions);
-#endif // SVM
-
+    _free_set->initialize_empty_heap(metaspace_regions + image_heap_regions);
+    // A reserve based on total capacity can consume every region outside the image.
+    // Fail before the first Java allocation tries to start GC services recursively.
+    if (_free_set->capacity() == _free_set->used()) {
+      vm_exit_during_initialization("No heap regions remain for allocation. Reduce ShenandoahEvacReserve or increase -Xmx.");
+    }
+#else
     size_t young_cset_regions, old_cset_regions;
 
     // We are initializing free set.  We ignore cset region tallies.
     size_t first_old, last_old, num_old;
     _free_set->prepare_to_rebuild(young_cset_regions, old_cset_regions, first_old, last_old, num_old);
     _free_set->finish_rebuild(young_cset_regions, old_cset_regions, num_old);
+#endif // SVM
   }
 
   if (AlwaysPreTouch) {
@@ -523,6 +594,10 @@ jint ShenandoahHeap::initialize() {
 
     ShenandoahPretouchHeapTask hcl(_pretouch_heap_page_size);
     _workers->run_task(&hcl);
+#ifdef SVM
+    ShenandoahStartWorkersTask task(_workers->active_workers());
+    _workers->run_task(&task);
+#endif // SVM
   }
 
   //
@@ -536,12 +611,8 @@ jint ShenandoahHeap::initialize() {
     Copy::fill_to_bytes(_liveness_cache[worker], _num_regions * sizeof(ShenandoahLiveData));
   }
 #else
-  {
-    // Zero-filled memory that is only touched when a worker marks objects in a region.
-    ShenandoahLiveData* const caches = MmapArrayAllocator<ShenandoahLiveData>::allocate(_max_workers * _num_regions, mtGC);
-    for (uint worker = 0; worker < _max_workers; worker++) {
-      _liveness_cache[worker] = caches + worker * _num_regions;
-    }
+  for (uint worker = 0; worker < _max_workers; worker++) {
+    _liveness_cache[worker] = reinterpret_cast<ShenandoahLiveData*>(region_storage.base() + liveness_offset + worker * liveness_stride);
   }
 #endif // !SVM
 
@@ -569,6 +640,14 @@ jint ShenandoahHeap::initialize() {
 #ifdef SVM
   // The control thread is started at first need, see _svm_gc_threads_state.
   _svm_gc_threads_alloc_threshold = MIN2(SvmGCThreadsAllocThresholdMax, soft_max_capacity() / SvmGCThreadsAllocThresholdDivisor);
+  if (svm_is_adaptive()) {
+    // A group of newly attached threads can exhaust the initial allowance
+    // with its first TLABs alone. Keep controller startup well ahead of the
+    // first collection, while allowing short parallel scripts to finish.
+    const size_t soft_max = soft_max_capacity();
+    const size_t capacity = soft_max - MIN2(soft_max, SVMGlobalData::image_heap_and_metaspace_size());
+    _svm_gc_threads_alloc_threshold = MAX2(_svm_gc_threads_alloc_threshold, MIN2(capacity / 4, 16 * M));
+  }
   _svm_gc_threads_start_deadline = os::javaTimeNanos() + SvmGCThreadsStartDelayMillis * NANOSECS_PER_MILLISEC;
 #endif // SVM
 
@@ -578,7 +657,15 @@ jint ShenandoahHeap::initialize() {
   }
 #endif
 
+#ifdef SVM
+  // All initialization messages use gc+init at info level. SVM has no hs_err
+  // consumer for the copy that GCLogPrecious formats even when logging is off.
+  if (log_is_enabled(Info, gc, init)) {
+    print_init_logger();
+  }
+#else
   print_init_logger();
+#endif // SVM
 
   FullGCForwarding::initialize(_heap_region);
   return JNI_OK;
@@ -589,6 +676,104 @@ void ShenandoahHeap::initialize_controller() {
 }
 
 #ifdef SVM
+bool ShenandoahHeap::svm_is_adaptive() {
+  return strcmp(ShenandoahGCMode, "adaptive-svm") == 0 || strcmp(ShenandoahGCMode, "adaptive-svm-satb") == 0;
+}
+
+bool ShenandoahHeap::svm_adaptive_stw() {
+  // Older images have no SATB or load barriers. Never run them concurrently.
+  return strcmp(ShenandoahGCMode, "adaptive-svm") == 0 ||
+         (svm_is_adaptive() && strcmp(ShenandoahCollectionPolicy, "stw") == 0);
+}
+
+bool ShenandoahHeap::svm_refill_pressure(size_t& allocated, size_t& target) const {
+  // Used and allocated exclude the immutable prefix of the reservation.
+  allocated = global_generation()->bytes_allocated_since_gc_start();
+  const size_t used = global_generation()->used();
+  const size_t retained = used - MIN2(used, allocated);
+  const size_t reserved = SVMGlobalData::image_heap_and_metaspace_size();
+  const size_t minimum = min_capacity() - MIN2(reserved, min_capacity());
+  const size_t soft_max = soft_max_capacity();
+  const size_t capacity = soft_max - MIN2(reserved, soft_max);
+  if (ShenandoahActiveHeapTarget != 0) {
+    // Count retained regions against the active heap. Always allow one
+    // turnover so a large live set cannot cause back-to-back pauses.
+    const size_t limit = MIN2((size_t)ShenandoahActiveHeapTarget, capacity);
+    target = MAX2(limit - MIN2(retained, limit), retained);
+  } else {
+    const bool compact = strcmp(ShenandoahGCHeuristics, "compact") == 0;
+    const size_t floor = compact ? MIN2(capacity / 3, 32 * M) : MIN2(capacity / 2, 192 * M);
+    target = MAX2(floor, retained);
+  }
+  return allocated > target && used > minimum;
+}
+
+void ShenandoahHeap::svm_sample_truffle_activity() {
+  const size_t requests = Atomic::load(&_svm_truffle_requests);
+  if (requests == 0) {
+    return;
+  }
+  const size_t completions = Atomic::load(&_svm_truffle_completions);
+  const size_t installs = Atomic::load(&_svm_code_installs);
+  if (requests != _svm_sampled_requests || completions != _svm_sampled_completions || installs != _svm_sampled_installs) {
+    const double now = os::elapsedTime();
+    if (requests != _svm_sampled_requests) {
+      _svm_last_compile_request = now;
+      _svm_sampled_requests = requests;
+    }
+    if (completions != _svm_sampled_completions) {
+      _svm_last_compile_completion = now;
+      _svm_sampled_completions = completions;
+    }
+    if (installs != _svm_sampled_installs) {
+      _svm_last_code_install = now;
+      _svm_sampled_installs = installs;
+    }
+    log_info(gc, ergo)("Truffle activity: %zu started, %zu finished, %zu code installations", requests, completions, installs);
+  }
+}
+
+bool ShenandoahHeap::svm_truffle_quiet(double now) const {
+  // One compiler can install code while another is still allocating its graph.
+  // Never infer completion from an install. A racing hint can delay this optional
+  // release until the next sample. The ordinary idle policy remains independent.
+  return _svm_sampled_requests != 0 && _svm_sampled_requests == _svm_sampled_completions &&
+         _svm_last_code_install >= _svm_last_compile_request && now - _svm_last_code_install >= 0.100 &&
+         now - _svm_last_compile_completion >= 0.100 && now - _svm_last_compile_completion < 2.0 &&
+         Atomic::load(&_svm_truffle_requests) == _svm_sampled_requests;
+}
+
+void ShenandoahHeap::svm_plan_truffle_workers(bool quiet_trace) {
+  if (_svm_sampled_requests == 0) {
+    return;
+  }
+  // Only economize on the optional trace during a quiet gap. Keep the
+  // normal width during active execution, on failure and on explicit GC.
+  uint target = 0;
+  if (quiet_trace) {
+    const size_t allocated = global_generation()->bytes_allocated_since_gc_start();
+    const size_t occupied = used();
+    const size_t retained = occupied - MIN2(occupied, allocated);
+    const size_t demand = 2 + retained / (8 * M);
+    target = (uint) MIN2((size_t) ParallelGCThreads, demand);
+    log_info(gc, ergo)("Truffle idle trace: allocated %zuK, retained %zuK, workers %u", allocated / K, retained / K, target);
+  }
+  Atomic::store(&_svm_trace_workers, target);
+}
+
+bool ShenandoahHeap::svm_stw_evacuation() {
+  return strcmp(ShenandoahGCMode, "satb-stw-evac") == 0;
+}
+
+bool ShenandoahHeap::svm_satb_mode() {
+  return strcmp(ShenandoahGCMode, "satb") == 0 || svm_stw_evacuation();
+}
+
+bool ShenandoahHeap::svm_use_adaptive_footprint() const {
+  return (svm_is_adaptive() || (svm_satb_mode() && strcmp(ShenandoahGCHeuristics, "adaptive") == 0)) &&
+         min_capacity() < soft_max_capacity();
+}
+
 void ShenandoahHeap::svm_start_controller() {
   _control_thread->svm_start();
   if (_control_thread->osthread() == nullptr) {
@@ -598,6 +783,9 @@ void ShenandoahHeap::svm_start_controller() {
 }
 
 void ShenandoahHeap::svm_start_gc_threads() {
+  if (!_svm_explicit_gc) {
+    return;
+  }
   if (Atomic::cmpxchg(&_svm_gc_threads_state, (int) svm_gc_threads_deferred, (int) svm_gc_threads_starting) != svm_gc_threads_deferred) {
     // Another thread starts or started it, or the isolate shuts down. No need to wait for the other thread:
     // requests are recorded in the controller, and the control thread sees them when it runs.
@@ -632,9 +820,37 @@ void ShenandoahHeap::print_init_logger() const {
 }
 
 void ShenandoahHeap::initialize_mode() {
+#ifdef SVM
+  if (ShenandoahCollectionPolicy == nullptr ||
+      (strcmp(ShenandoahCollectionPolicy, "concurrent") != 0 &&
+       strcmp(ShenandoahCollectionPolicy, "stw") != 0 && strcmp(ShenandoahCollectionPolicy, "explicit") != 0 &&
+       strcmp(ShenandoahCollectionPolicy, "off") != 0)) {
+    vm_exit_during_initialization("ShenandoahCollectionPolicy must be concurrent, stw, explicit or off");
+  }
+  if (!FLAG_IS_DEFAULT(ShenandoahCollectionPolicy) &&
+      (ShenandoahGCMode == nullptr || strcmp(ShenandoahGCMode, "adaptive-svm-satb") != 0)) {
+    vm_exit_during_initialization("ShenandoahCollectionPolicy requires a barrier-enabled adaptive-svm image");
+  }
+#endif // SVM
   if (ShenandoahGCMode != nullptr) {
     if (strcmp(ShenandoahGCMode, "satb") == 0) {
       _gc_mode = new ShenandoahSATBMode();
+#ifdef SVM
+    } else if (svm_is_adaptive()) {
+      _svm_explicit_gc = strcmp(ShenandoahCollectionPolicy, "off") != 0;
+      _svm_automatic_gc = _svm_explicit_gc && strcmp(ShenandoahCollectionPolicy, "explicit") != 0;
+      if (svm_adaptive_stw()) {
+        _gc_mode = new ShenandoahAdaptiveSVMMode();
+      } else {
+        _gc_mode = new ShenandoahSATBMode();
+      }
+      log_info(gc, init)("Adaptive SVM collection policy: %s", svm_adaptive_stw() ? "stw" : ShenandoahCollectionPolicy);
+    } else if (svm_stw_evacuation()) {
+      // A distinct hosted mode also prevents an older library from starting an
+      // image built without strong load barriers as ordinary concurrent SATB.
+      _gc_mode = new ShenandoahSATBMode();
+      log_info(gc, init)("SATB evacuation restricted to stop-the-world collections");
+#endif // SVM
     } else if (strcmp(ShenandoahGCMode, "passive") == 0) {
       _gc_mode = new ShenandoahPassiveMode();
     } else if (strcmp(ShenandoahGCMode, "generational") == 0) {
@@ -645,6 +861,19 @@ void ShenandoahHeap::initialize_mode() {
   } else {
     vm_exit_during_initialization("Unknown -XX:ShenandoahGCMode option (null)");
   }
+#ifdef SVM
+  if (ShenandoahActiveHeapTarget != 0 &&
+      (!svm_is_adaptive() || ShenandoahGCHeuristics == nullptr || strcmp(ShenandoahGCHeuristics, "adaptive") != 0 ||
+       ShenandoahActiveHeapTarget < ShenandoahHeapRegion::region_size_bytes() || ShenandoahActiveHeapTarget > (uintx)max_jlong)) {
+    vm_exit_during_initialization("ShenandoahActiveHeapTarget requires adaptive-svm, adaptive heuristics and a target of at least one region");
+  }
+  if (ShenandoahPreferLowRegions && ShenandoahActiveHeapTarget == 0) {
+    vm_exit_during_initialization("ShenandoahPreferLowRegions requires an explicit ShenandoahActiveHeapTarget");
+  }
+  if (ShenandoahImageHeapPageFilter && !svm_is_adaptive()) {
+    vm_exit_during_initialization("ShenandoahImageHeapPageFilter requires adaptive-svm mode");
+  }
+#endif // SVM
   _gc_mode->initialize_flags();
 #ifndef SVM
   if (_gc_mode->is_diagnostic() && !UnlockDiagnosticVMOptions) {
@@ -684,6 +913,7 @@ ShenandoahHeap::ShenandoahHeap(ShenandoahCollectorPolicy* policy) :
   _regions(nullptr),
   _affiliations(nullptr),
 #ifdef SVM
+  _svm_defer_vm_thread(false),
   _svm_gc_threads_state(svm_gc_threads_deferred),
   _svm_gc_threads_alloc_threshold(0),
   _svm_gc_threads_start_deadline(0),
@@ -722,7 +952,7 @@ ShenandoahHeap::ShenandoahHeap(ShenandoahCollectorPolicy* policy) :
   _aux_bitmap_region_special(false),
   _liveness_cache(nullptr),
   _collection_set(nullptr),
-  _evac_tracker(new ShenandoahEvacuationTracker())
+  _evac_tracker(SVM_ONLY(!ShenandoahEvacTracking ? nullptr :) new ShenandoahEvacuationTracker())
 {
   // Initialize GC mode early, many subsequent initialization procedures depend on it
   initialize_mode();
@@ -1052,6 +1282,17 @@ HeapWord* ShenandoahHeap::allocate_from_gclab_slow(Thread* thread, size_t size) 
   size_t new_size = ShenandoahThreadLocalData::gclab_size(thread) * 2;
 
   new_size = MIN2(new_size, PLAB::max_size());
+#ifdef SVM
+  if (svm_is_adaptive()) {
+    // Each evacuator can strand the tail of one private buffer. Aim
+    // for half the default waste allowance across all workers: with a
+    // waste factor of 1.2, this is (1 - 1 / 1.2) / 2 of the reserve.
+    // The minimum buffer size below still takes precedence.
+    const size_t reserve = (max_capacity() / 100) * ShenandoahEvacReserve;
+    const size_t per_worker = reserve / max_workers() / 12 / HeapWordSize;
+    new_size = MIN2(new_size, align_down(per_worker, MinObjAlignment));
+  }
+#endif // SVM
   new_size = MAX2(new_size, PLAB::min_size());
 
   // Record new heuristic value even if we take any shortcut. This captures
@@ -1097,6 +1338,22 @@ HeapWord* ShenandoahHeap::allocate_from_gclab_slow(Thread* thread, size_t size) 
 HeapWord* ShenandoahHeap::allocate_new_tlab(size_t min_size,
                                             size_t requested_size,
                                             size_t* actual_size) {
+#ifdef SVM
+  if (Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred &&
+      ResizeTLAB && TLABSize == 0 && svm_is_adaptive() && strcmp(ShenandoahGCHeuristics, "static") != 0) {
+    // The startup allowance counts entire TLABs. Let four short-lived
+    // threads share a default 1 MiB region without starting the controller
+    // for unused tails. The triggering object and its reserve must fit.
+    const size_t limit = 256 * K / HeapWordSize;
+    requested_size = MIN2(requested_size, MAX2(min_size, limit));
+  } else if (_svm_automatic_gc && ShenandoahActiveHeapTarget != 0 && svm_are_gc_threads_started() &&
+             Thread::is_VM_thread_started() && Thread::current()->is_Java_thread() && !Thread::current()->is_VM_thread() &&
+             !ShenandoahThreadLocalData::is_service_thread()) {
+    // The old buffer has been retired. Never block between granting the
+    // next buffer and installing it on the mutator.
+    static_cast<ShenandoahControlThread*>(_control_thread)->svm_wait_for_refill();
+  }
+#endif // SVM
   ShenandoahAllocRequest req = ShenandoahAllocRequest::for_tlab(min_size, requested_size);
   HeapWord* res = allocate_memory(req);
   if (res != nullptr) {
@@ -1133,10 +1390,33 @@ HeapWord* ShenandoahHeap::allocate_memory(ShenandoahAllocRequest& req) {
     }
 #endif // !SVM
 
+#ifdef SVM
+    // Before the VM thread attaches, a controller request would wait for
+    // that very thread. Return to the Java allocation stub outside all heap
+    // locks, so it can start the threads and retry the original allocation.
+    const bool bootstrap = Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred &&
+                           !Thread::is_VM_thread_started();
+    // The attaching daemons can allocate before the VM thread is published.
+    // Keep the threshold in force for all other mutators until publication.
+    if (bootstrap && Atomic::load_acquire(&_svm_defer_vm_thread) && !ShenandoahThreadLocalData::is_service_thread() &&
+        (global_generation()->bytes_allocated_since_gc_start() + req.size() * HeapWordSize >= _svm_gc_threads_alloc_threshold ||
+         os::javaTimeNanos() >= _svm_gc_threads_start_deadline)) {
+      req.set_actual_size(0);
+      return nullptr;
+    }
+#endif // SVM
     if (!ShenandoahAllocFailureALot || !should_inject_alloc_failure()) {
       result = allocate_memory_under_lock(req, in_new_region);
     }
 
+#ifdef SVM
+    // Never queue a recovery cycle or wait for the controller in explicit/off mode.
+    if ((bootstrap || !_svm_automatic_gc) && result == nullptr) {
+      req.set_actual_size(0);
+      increase_used(req);
+      return nullptr;
+    }
+#endif // SVM
     // Check that gc overhead is not exceeded.
     //
     // Shenandoah will grind along for quite a while allocating one
@@ -1200,7 +1480,7 @@ HeapWord* ShenandoahHeap::allocate_memory(ShenandoahAllocRequest& req) {
   increase_used(req);
 
 #ifdef SVM
-  if (in_new_region && req.is_mutator_alloc() && Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
+  if (_svm_automatic_gc && in_new_region && req.is_mutator_alloc() && Atomic::load(&_svm_gc_threads_state) == svm_gc_threads_deferred) {
     svm_start_gc_threads_after_allocation();
   }
 #endif // SVM
@@ -1844,6 +2124,9 @@ void ShenandoahHeap::collect_as_vm_thread(GCCause::Cause cause) {
 
 void ShenandoahHeap::collect(GCCause::Cause cause) {
 #ifdef SVM
+  if (!svm_accept_gc(cause)) {
+    return;
+  }
   // A VM operation records the request without waiting for a cycle. Start the controller here too,
   // since there need not be another allocation to trigger startup after the operation returns.
   svm_ensure_gc_threads_started();
@@ -2206,6 +2489,9 @@ void ShenandoahHeap::register_object_fields(nmethod* nm) {
 void ShenandoahHeap::register_code_constants(nmethod* nm) {
   ShenandoahRegisterNMethodOopClosure reg_cl(this, nm);
   nm->oops_do_code_constants(&reg_cl);
+  if (Atomic::load(&_svm_truffle_requests) != 0) {
+    Atomic::inc(&_svm_code_installs);
+  }
 }
 
 void ShenandoahHeap::register_frame_metadata(nmethod* nm) {
@@ -2729,6 +3015,21 @@ void ShenandoahHeap::stop() {
   if (_uncommit_thread != nullptr) {
     _uncommit_thread->stop();
   }
+
+#ifdef SVM
+  // Regions are placement-constructed in bulk storage and never individually destroyed.
+  // With code installation and GC stopped, release their separately allocated tables.
+  const size_t limit = svm_materialized_regions();
+  for (size_t i = 0; i < limit; i++) {
+    _regions[i]->release_code_roots_at_shutdown();
+    _regions[i]->release_image_slots_at_shutdown();
+  }
+#ifdef __linux__
+  if (has_lsan_root_regions()) {
+    __lsan_unregister_root_region(_region_storage, _region_storage_stride * _num_regions);
+  }
+#endif
+#endif // SVM
 }
 
 #ifndef SVM
@@ -2819,6 +3120,11 @@ void ShenandoahHeap::parallel_cleaning(bool full_gc) {
 }
 
 void ShenandoahHeap::set_has_forwarded_objects(bool cond) {
+#ifdef SVM
+  // Mutators compiled for this mode cannot resolve a forwarded strong reference.
+  guarantee(!cond || !svm_stw_evacuation() || is_degenerated_gc_in_progress() || is_full_gc_in_progress(),
+            "Concurrent forwarding requires strong load barriers");
+#endif // SVM
   set_gc_state_at_safepoint(HAS_FORWARDED, cond);
 }
 
@@ -2965,7 +3271,8 @@ void ShenandoahHeap::assert_gc_workers(uint nworkers) {
 #ifdef SVM
   // The workers are created lazily (see svm_ensure_workers_created()). If some of them could not be
   // created, the GC runs with all workers that exist instead of the requested number.
-  if (nworkers == _workers->created_workers()) {
+  if (nworkers == _workers->created_workers() ||
+      (nworkers == svm_trace_workers() && nworkers < _workers->created_workers())) {
     return;
   }
 #endif // SVM
@@ -3049,13 +3356,7 @@ void ShenandoahHeap::svm_materialize_regions_locked(size_t limit) {
   }
 }
 
-class ShenandoahStartWorkersTask : public WorkerTask {
-public:
-  ShenandoahStartWorkersTask() : WorkerTask("Shenandoah Start Workers") {}
-  void work(uint worker_id) override {}
-};
-
-void ShenandoahHeap::svm_ensure_workers_created() {
+void ShenandoahHeap::svm_ensure_workers_created(bool gradual) {
   // The control thread calls this before every GC cycle, while no GC is in progress, so that no STW pause of
   // the GC has to create threads and that every worker attached (see ShenandoahBarrierSet::on_thread_attach())
   // before the cycle changes the gc state. The control thread is not part of the SuspendibleThreadSet, so a
@@ -3067,15 +3368,22 @@ void ShenandoahHeap::svm_ensure_workers_created() {
   if (_workers->created_workers() == max) {
     return;
   }
-  const uint created = _workers->set_active_workers(max);
+  // Start with one worker and double between cycles. An allocation
+  // failure or a throughput-oriented caller can request the whole pool.
+  uint target = gradual ? MIN2(max, MAX2(1U, 2 * _workers->created_workers())) : max;
+  if (gradual && _svm_sampled_requests != 0 && os::elapsedTime() - _svm_last_compile_request < 0.050) {
+    // A burst of compilations can fill a small heap before the pool
+    // normally ramps up. Use at least two workers for this first trace.
+    target = MIN2(max, MAX2(2U, target));
+  }
+  const uint created = _workers->set_active_workers(target);
   if (created == 0) {
     vm_exit_out_of_memory(0, OOM_MALLOC_ERROR, "Shenandoah could not create any GC worker thread");
   }
-  if (created < max) {
-    log_warning(gc)("Shenandoah created only %u of %u GC worker threads", created, max);
+  if (created < target) {
+    log_warning(gc)("Shenandoah created only %u of %u GC worker threads", created, target);
   }
-  // Run an empty task on all workers: they attach before they take their first task.
-  ShenandoahStartWorkersTask task;
+  ShenandoahStartWorkersTask task(created);
   _workers->run_task(&task);
 }
 #endif // SVM

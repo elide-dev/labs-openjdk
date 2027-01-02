@@ -444,11 +444,32 @@ EXPORT_FOR_SVM void svm_gc_end_safepoint() {
   Universe::heap()->safepoint_synchronize_end();
 }
 
+// NO_TRANSITION - Only for the VM operation and reference handler threads during attachment.
+EXPORT_FOR_SVM void svm_gc_register_service_thread() {
+  ShenandoahThreadLocalData::register_service_thread();
+}
+
+// NO_TRANSITION - Only publish an advisory event. No locks, waits or allocation.
+EXPORT_FOR_SVM void svm_gc_notify_truffle_compilation() {
+  ShenandoahHeap::heap()->svm_notify_truffle_compilation();
+}
+
+// NO_TRANSITION - This also runs when compilation fails or is cancelled.
+EXPORT_FOR_SVM void svm_gc_notify_truffle_compilation_finished() {
+  ShenandoahHeap::heap()->svm_notify_truffle_compilation_finished();
+}
+
+// NO_TRANSITION - Arm during isolate startup. VM thread publication ends bootstrap.
+EXPORT_FOR_SVM void svm_gc_defer_vm_thread(bool defer) {
+  ShenandoahHeap::heap()->svm_defer_vm_thread(defer);
+}
+
 // TO_VM - Called by any Java thread. Uses oops. May block. May cause a safepoint.
 EXPORT_FOR_SVM void svm_gc_collect(int cause) {
   IsolateThread* thread = IsolateThread::current();
   assert(thread->has_status_vm(), "unexpected thread state");
-  if (!DisableExplicitGC) {
+  // Filter hints before the bridge normalizes requests to System.gc().
+  if (!DisableExplicitGC && ShenandoahHeap::heap()->svm_accept_gc(static_cast<GCCause::Cause>(cause))) {
     SVMGlobalData::_transition_vm_to_native(thread);
     Universe::heap()->collect(GCCause::_java_lang_system_gc);
     assert(thread->has_status_native_or_safepoint(), "must be");

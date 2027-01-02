@@ -347,8 +347,13 @@ inline void ShenandoahMark::mark_through_ref<narrowOop, ShenandoahGenerationType
   mark_non_generational_ref(p, q, mark_context, weak);
 }
 
+#ifdef SVM
+template<class T, class Queue>
+inline void ShenandoahMark::mark_non_generational_ref(T* p, Queue* q,
+#else
 template<class T>
 inline void ShenandoahMark::mark_non_generational_ref(T* p, ShenandoahObjToScanQueue* q,
+#endif // SVM
                                                       ShenandoahMarkingContext* const mark_context, bool weak) {
   oop o = RawAccess<>::oop_load(p);
   if (!CompressedOops::is_null(o)) {
@@ -368,7 +373,12 @@ inline void ShenandoahMark::mark_non_generational_ref(T* p, ShenandoahObjToScanQ
   }
 }
 
+#ifdef SVM
+template<class Queue>
+inline void ShenandoahMark::mark_ref(Queue* q,
+#else
 inline void ShenandoahMark::mark_ref(ShenandoahObjToScanQueue* q,
+#endif // SVM
                               ShenandoahMarkingContext* const mark_context,
                               bool weak, oop obj) {
   bool skip_live = false;

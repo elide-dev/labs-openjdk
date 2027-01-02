@@ -83,6 +83,10 @@ ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, bool c
 #ifdef SHENANDOAH_CENSUS_NOISE
   _youth(0),
 #endif // SHENANDOAH_CENSUS_NOISE
+#ifdef SVM
+  // Both eager and lazy construction publish the region via _materialized_regions.
+  _recycling(ShenandoahSharedFlag::Unpublished{}),
+#endif // SVM
   _needs_bitmap_reset(false)
   {
 
@@ -91,7 +95,9 @@ ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, bool c
   if (ZapUnusedHeapArea && committed) {
     SpaceMangler::mangle_region(MemRegion(_bottom, _end));
   }
+#ifndef SVM
   _recycling.unset();
+#endif // !SVM
 }
 
 #ifdef SVM
@@ -113,6 +119,7 @@ ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWo
 #ifdef SHENANDOAH_CENSUS_NOISE
   _youth(0),
 #endif // SHENANDOAH_CENSUS_NOISE
+  _recycling(ShenandoahSharedFlag::Unpublished{}),
   _needs_bitmap_reset(false)
 {
   assert(RegionState::_LAST_NON_SVM_REGION_STATE >> _svm_region_state_shift == 0, "SustrateVM region state clashes with HotSpot region states");
@@ -120,7 +127,6 @@ ShenandoahHeapRegion::ShenandoahHeapRegion(HeapWord* start, size_t index, HeapWo
 
   assert(Universe::on_page_boundary(_bottom) && Universe::on_page_boundary(_end),
          "invalid space boundaries");
-  _recycling.unset();
 }
 
 void ShenandoahHeapRegion::make_metaspace_humongous_start() {

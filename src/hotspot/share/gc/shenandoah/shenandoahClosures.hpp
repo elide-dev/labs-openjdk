@@ -67,6 +67,9 @@ public:
 };
 
 class ShenandoahMarkRefsSuperClosure : public ShenandoahSuperClosure {
+#ifdef SVM
+  friend class ShenandoahSVMMarkRefsClosure;
+#endif // SVM
 private:
   ShenandoahObjToScanQueue* _queue;
   ShenandoahObjToScanQueue* _old_queue;

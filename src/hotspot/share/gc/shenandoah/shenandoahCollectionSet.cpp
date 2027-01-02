@@ -82,6 +82,11 @@ ShenandoahCollectionSet::ShenandoahCollectionSet(ShenandoahHeap* heap, ReservedS
       os::commit_memory_or_exit(_biased_cset_map, page_size, false,
                                 "Unable to commit collection set bitmap: zero page");
     }
+#if defined(SVM) && defined(__linux__)
+    // Both commits install fresh anonymous mappings. Leave the zero-filled
+    // pages untouched until the first collection set is built.
+    return;
+#endif
   }
 
   Copy::zero_to_bytes(_cset_map, _map_size);

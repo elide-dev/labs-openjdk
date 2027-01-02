@@ -21,3 +21,4 @@ src/build
 *~
 /.ccls-cache
 
+/user.bazelrc

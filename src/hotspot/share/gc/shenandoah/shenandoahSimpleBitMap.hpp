@@ -108,6 +108,24 @@ public:
     return _bitmap[array_idx];
   }
 
+#ifdef SVM
+  // Fill whole words for large runs of virgin regions. Preserve both
+  // partial boundary words, including any unused bits beyond _num_bits.
+  void set_range(idx_t first, idx_t end, bool value) {
+    assert(first >= 0 && first <= end && end <= _num_bits, "invalid range");
+    while (first < end) {
+      if ((first & (BitsPerWord - 1)) == 0 && end - first >= BitsPerWord) {
+        _bitmap[first >> LogBitsPerWord] = value ? ~uintx(0) : 0;
+        first += BitsPerWord;
+      } else if (value) {
+        set_bit(first++);
+      } else {
+        clear_bit(first++);
+      }
+    }
+  }
+#endif
+
   inline void set_bit(idx_t idx) {
     assert((idx >= 0) && (idx < _num_bits), "precondition");
     size_t array_idx = idx >> LogBitsPerWord;

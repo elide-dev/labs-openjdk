@@ -95,12 +95,22 @@ void VM_ShenandoahFinalMarkStartEvac::doit() {
 void VM_ShenandoahFullGC::doit() {
   ShenandoahGCPauseMark mark(_gc_id, "Full GC", SvcGCMarker::FULL);
   set_active_generation();
+#ifdef SVM
+  if (ShenandoahActiveHeapTarget != 0) {
+    ShenandoahHeap::heap()->reset_bytes_allocated_since_gc_start();
+  }
+#endif // SVM
   _full_gc->entry_full(_gc_cause);
 }
 
 void VM_ShenandoahDegeneratedGC::doit() {
   ShenandoahGCPauseMark mark(_gc_id, "Degenerated GC", SvcGCMarker::CONCURRENT);
   set_active_generation();
+#ifdef SVM
+  if (ShenandoahActiveHeapTarget != 0) {
+    ShenandoahHeap::heap()->reset_bytes_allocated_since_gc_start();
+  }
+#endif // SVM
   _gc->entry_degenerated();
 }
 

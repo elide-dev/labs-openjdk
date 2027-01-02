@@ -871,6 +871,15 @@ HeapWord* ShenandoahFreeSet::allocate_for_mutator(ShenandoahAllocRequest &req, b
 }
 
 void ShenandoahFreeSet::update_allocation_bias() {
+#ifdef SVM
+  // With an explicit working set, reuse the low mutator regions after
+  // every pause. Following evacuation buffers at the high end can dirty
+  // another entire allocation window before idle uncommit catches up.
+  if (ShenandoahPreferLowRegions && _heap->svm_use_adaptive_footprint()) {
+    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, true);
+    return;
+  }
+#endif // SVM
   if (_alloc_bias_weight-- <= 0) {
     // We have observed that regions not collected in previous GC cycle tend to congregate at one end or the other
     // of the heap.  Typically, these are the more recently engaged regions and the objects in these regions have not
@@ -891,7 +900,16 @@ void ShenandoahFreeSet::update_allocation_bias() {
                                - _partitions.leftmost(ShenandoahFreeSetPartitionId::Mutator));
     idx_t non_empty_on_right = (_partitions.rightmost(ShenandoahFreeSetPartitionId::Mutator)
                                 - _partitions.rightmost_empty(ShenandoahFreeSetPartitionId::Mutator));
-    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, (non_empty_on_right < non_empty_on_left));
+    bool from_left = non_empty_on_right < non_empty_on_left;
+#ifdef SVM
+    // On a tie, prefer the end used at startup and kept committed after
+    // shrinking. Otherwise the first collection can cause us to touch the
+    // opposite end of the reservation even with a stable live set.
+    if (non_empty_on_right == non_empty_on_left && _heap->svm_use_adaptive_footprint()) {
+      from_left = true;
+    }
+#endif // SVM
+    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Mutator, from_left);
     _alloc_bias_weight = INITIAL_ALLOC_BIAS_WEIGHT;
   }
 #ifdef SVM
@@ -1546,10 +1564,8 @@ void ShenandoahFreeSet::find_regions_with_alloc_capacity(size_t &young_cset_regi
 #ifdef SVM
   // Virgin regions are empty, uncommitted, FREE regions (see ShenandoahHeap::_materialized_regions), so
   // they all go into the Mutator partition with their full capacity, like the loop above would do.
-  for (size_t idx = num_materialized_regions; idx < num_regions; idx++) {
-    _partitions.raw_assign_membership(idx, ShenandoahFreeSetPartitionId::Mutator);
-  }
   if (num_materialized_regions < num_regions) {
+    _partitions.assign_empty_regions(num_materialized_regions, num_regions);
     mutator_leftmost = MIN2(mutator_leftmost, num_materialized_regions);
     mutator_rightmost = num_regions - 1;
     mutator_leftmost_empty = MIN2(mutator_leftmost_empty, num_materialized_regions);
@@ -1675,6 +1691,28 @@ void ShenandoahFreeSet::move_regions_from_collector_to_mutator(size_t max_xfer_r
 }
 
 
+#ifdef SVM
+// At isolate creation the image and metaspace prefix is unavailable. Every
+// other region is empty, whether initially committed or still unmaterialized.
+// Populate this interval once instead of walking the new descriptors again.
+void ShenandoahFreeSet::initialize_empty_heap(size_t first) {
+  const size_t end = _heap->num_regions();
+  // Keep the regular capacity checks for unusual PLAB sizes and retain the
+  // per-partition diagnostics when tracing free-set construction.
+  if (first >= end || _partitions.region_size_bytes() <= PLAB::min_size() * HeapWordSize || log_is_enabled(Debug, gc, free)) {
+    size_t young_cset, old_cset, first_old, last_old, num_old;
+    prepare_to_rebuild(young_cset, old_cset, first_old, last_old, num_old);
+    finish_rebuild(young_cset, old_cset, num_old);
+    return;
+  }
+  clear_internal();
+  _partitions.assign_empty_regions(first, end);
+  _partitions.establish_mutator_intervals(first, end - 1, first, end - 1, end - first, 0);
+  _partitions.establish_old_collector_intervals(end, -1, end, -1, 0, 0);
+  finish_rebuild(0, 0, 0);
+}
+#endif // SVM
+
 // Overwrite arguments to represent the amount of memory in each generation that is about to be recycled
 void ShenandoahFreeSet::prepare_to_rebuild(size_t &young_cset_regions, size_t &old_cset_regions,
                                            size_t &first_old_region, size_t &last_old_region, size_t &old_region_count) {
@@ -1731,7 +1769,36 @@ void ShenandoahFreeSet::finish_rebuild(size_t young_cset_regions, size_t old_cse
 
   // Move some of the mutator regions in the Collector and OldCollector partitions in order to satisfy
   // young_reserve and old_reserve.
-  reserve_regions(young_reserve, old_reserve, old_region_count);
+#ifdef SVM
+  const size_t reserve_count = ShenandoahHeapRegion::required_regions(young_reserve);
+  if (have_evacuation_reserves && ShenandoahPreferLowRegions && _heap->svm_use_adaptive_footprint() &&
+      !_heap->collection_set()->is_empty()) {
+    // During a stop-the-world evacuation, reuse already committed empty regions
+    // before touching the other end of the reservation. Leave collection-set
+    // regions and partially occupied mutator regions alone.
+    _partitions.set_bias_from_left_to_right(ShenandoahFreeSetPartitionId::Collector, true);
+    ShenandoahLeftRightIterator it(&_partitions, ShenandoahFreeSetPartitionId::Mutator, true);
+    size_t remaining = reserve_count;
+    while (remaining != 0 && it.has_next()) {
+      ShenandoahHeapRegion* r = _heap->svm_get_region_if_materialized(it.current());
+      if (r == nullptr || !r->is_committed()) {
+        break;
+      }
+      if (can_allocate_from(r)) {
+        flip_to_gc(r);
+        remaining--;
+      }
+      it.next();
+    }
+    // Fill any deficit using the usual high-end reserve and overflow policy.
+    reserve_regions(young_reserve, old_reserve, old_region_count);
+  } else if (!_heap->mode()->is_generational() && reserve_count > 0 && reserve_count < _heap->num_regions() - _heap->svm_materialized_regions()) {
+    _partitions.reserve_virgin_tail(reserve_count);
+  } else
+#endif // SVM
+  {
+    reserve_regions(young_reserve, old_reserve, old_region_count);
+  }
   size_t young_region_count = _heap->num_regions() - old_region_count;
   establish_generation_sizes(young_region_count, old_region_count);
   establish_old_collector_alloc_bias();
@@ -1811,6 +1878,32 @@ void ShenandoahFreeSet::compute_young_and_old_reserves(size_t young_cset_regions
     young_reserve_result = young_unaffiliated_regions * region_size_bytes;
   }
 }
+
+#ifdef SVM
+// A suffix consisting entirely of virgin regions has no live bytes and
+// no holes. Transfer the whole reserve without per-region bounds searches.
+void ShenandoahRegionPartitions::reserve_virgin_tail(size_t count) {
+  shenandoah_assert_heaplocked();
+  const int from = int(ShenandoahFreeSetPartitionId::Mutator);
+  const int to = int(ShenandoahFreeSetPartitionId::Collector);
+  const idx_t first = _max - checked_cast<idx_t>(count);
+  assert(first > 0 && first < _max && _membership[from].is_set(first - 1), "must leave a virgin region");
+  assert(_region_counts[to] == 0 && _rightmosts_empty[from] == _max - 1, "expected rebuilt partitions");
+
+  const size_t bytes = count * _region_size_bytes;
+  _membership[from].set_range(first, _max, false);
+  _rightmosts[from] = _rightmosts_empty[from] = first - 1;
+  _region_counts[from] -= count;
+  _capacity[from] -= bytes;
+  _available[from] -= bytes;
+
+  _membership[to].set_range(first, _max, true);
+  _leftmosts[to] = _leftmosts_empty[to] = first;
+  _rightmosts[to] = _rightmosts_empty[to] = _max - 1;
+  _region_counts[to] = count;
+  _capacity[to] = _available[to] = bytes;
+}
+#endif // SVM
 
 // Having placed all regions that have allocation capacity into the mutator set if they identify as is_young()
 // or into the old collector set if they identify as is_old(), move some of these regions from the mutator set

@@ -110,8 +110,8 @@ void ShenandoahController::svm_handle_alloc_failure_on_vm_thread(const Shenandoa
             "Java heap allocation of %s, " PROPERFMT " on the VM operation thread inside GC operation %d",
             req.type_string(), PROPERFMTARGS(req.size() * HeapWordSize), (int) VMThread::vm_operation()->type());
 
-  // Like a mutator (see handle_alloc_failure()), cancel the cycle and request a GC.
-  // For the VM thread, request_gc() only records the request and never waits.
+  // Like a mutator (see handle_alloc_failure()), cancel the cycle and wake the controller.
+  // Allocation failure notification must not wait for a new GC cycle.
   ShenandoahHeap* const heap = ShenandoahHeap::heap();
   if (heap->cancel_gc(cause)) {
     log_info(gc)("Failed to allocate %s, " PROPERFMT " (VM operation thread)", req.type_string(), PROPERFMTARGS(req.size() * HeapWordSize));

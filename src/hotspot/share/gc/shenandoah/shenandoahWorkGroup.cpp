@@ -37,6 +37,10 @@ ShenandoahWorkerScope::ShenandoahWorkerScope(WorkerThreads* workers, uint nworke
   _workers(workers) {
   assert(msg != nullptr, "Missing message");
 
+#ifdef SVM
+  // Only the controller can grow the pool safely, between cycles.
+  nworkers = MIN2(nworkers, _workers->created_workers());
+#endif
   _n_workers = _workers->set_active_workers(nworkers);
   assert(_n_workers <= nworkers, "Must be");
 
@@ -56,6 +60,10 @@ ShenandoahWorkerScope::~ShenandoahWorkerScope() {
 ShenandoahPushWorkerScope::ShenandoahPushWorkerScope(WorkerThreads* workers, uint nworkers, bool check) :
   _old_workers(workers->active_workers()),
   _workers(workers) {
+#ifdef SVM
+  // Only the controller can grow the pool safely, between cycles.
+  nworkers = MIN2(nworkers, _workers->created_workers());
+#endif
   _n_workers = _workers->set_active_workers(nworkers);
   assert(_n_workers <= nworkers, "Must be");
 

@@ -38,6 +38,18 @@ public:
   virtual bool is_experimental() { return false; }
 };
 
+#ifdef SVM
+// Reuse the barrier-free stop-the-world implementation. The Native Image
+// controller can also schedule collections before the heap is exhausted.
+class ShenandoahAdaptiveSVMMode : public ShenandoahPassiveMode {
+public:
+  ShenandoahHeuristics* initialize_heuristics(ShenandoahSpaceInfo* space_info) const override;
+  const char* name() override { return "Adaptive SVM (Native Image)"; }
+  bool is_diagnostic() override { return false; }
+  bool is_experimental() override { return true; }
+};
+#endif // SVM
+
 } // namespace svm_gc
 
 #endif // SHARE_GC_SHENANDOAH_MODE_SHENANDOAHPASSIVEMODE_HPP

@@ -273,7 +273,13 @@ ShenandoahCodeRootSet::ShenandoahCodeRootSet() :
   DEBUG_ONLY(COMMA _is_iterating(false)) { }
 
 ShenandoahCodeRootSet::~ShenandoahCodeRootSet() {
+  release_at_shutdown();
+}
+
+void ShenandoahCodeRootSet::release_at_shutdown() {
+  assert(!_is_iterating, "must not be scanning the table");
   delete table();
+  _table = nullptr;
 }
 
 bool ShenandoahCodeRootSet::remove(nmethod* method) {

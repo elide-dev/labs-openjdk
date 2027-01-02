@@ -124,6 +124,12 @@ void ShenandoahGenerationalHeuristics::choose_collection_set(ShenandoahCollectio
             regular_regions_promoted_garbage += region->garbage();
           }
           is_candidate = false;
+#ifdef SVM
+          // A global cycle preselects nothing, so an aged region that is not promoted in place would
+          // never be collected while only global cycles run (repeated System.gc()). The global
+          // heuristic budgets such regions against the old evacuation reserve.
+          is_candidate = _generation->is_global() && region->get_top_before_promote() == nullptr;
+#endif // SVM
         } else {
           is_candidate = true;
         }

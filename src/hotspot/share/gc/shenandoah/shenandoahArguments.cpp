@@ -188,7 +188,9 @@ void ShenandoahArguments::initialize() {
     FLAG_SET_DEFAULT(LogEventsBufferEntries, 250);
   }
 
-  if ((InitialHeapSize == MaxHeapSize) && ShenandoahUncommit) {
+  // Native Image can size the initial heap up to -Xmx ergonomically while
+  // retaining a smaller minimum. Such a heap can still shrink after a burst.
+  if ((NOT_SVM(InitialHeapSize) SVM_ONLY(MinHeapSize) == MaxHeapSize) && ShenandoahUncommit) {
     log_info(gc)("Min heap equals to max heap, disabling ShenandoahUncommit");
     FLAG_SET_DEFAULT(ShenandoahUncommit, false);
   }
