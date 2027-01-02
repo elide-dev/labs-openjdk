@@ -987,9 +987,9 @@ static intptr_t install_hash_code(Thread* current, oop obj, intptr_t* requested_
 }
 
 intptr_t ObjectSynchronizer::FastHashCode(Thread* current, oop obj, intptr_t* requested_value) {
-  assert(requested_value == nullptr || 
+  assert(requested_value == nullptr ||
     (*requested_value != markWord::no_hash && *requested_value >> markWord::hash_bits == 0),
-    "invalid identity hash: %ld", *requested_value);
+    "invalid identity hash: " INTPTR_FORMAT, static_cast<uintptr_t>(*requested_value));
   if (UseObjectMonitorTable) {
     // Since the monitor isn't in the object header, the hash can simply be
     // installed in the object header.
