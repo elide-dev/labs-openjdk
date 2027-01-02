@@ -23,7 +23,7 @@
 
 /*
  * @test
- * @summary Restore Class identity hashes for proxies, arrays and named loaders
+ * @summary Derive and restore Class identity hashes for proxies, arrays and named loaders
  * @requires vm.flagless
  * @requires vm.jvmci
  * @library /test/lib
@@ -122,7 +122,16 @@ public class TestClassIdentityHashCodes {
             Path file = Path.of("class-identity-hash-codes.bin").toAbsolutePath();
             run("write", file);
             run("read", file);
+            run("stable", file);
+            run("stable-read", file);
             return;
+        }
+        if (args[0].startsWith("stable")) {
+            Runnable first = () -> System.out.println("first");
+            Runnable second = () -> System.out.println("second");
+            if (System.identityHashCode(first.getClass()) == System.identityHashCode(second.getClass())) {
+                throw new AssertionError("Distinct lambda target methods should contribute to the hash");
+            }
         }
         boolean write = args[0].equals("write");
         List<Class<?>> classes = classes(!write);
@@ -142,6 +151,11 @@ public class TestClassIdentityHashCodes {
                 Class<?> clazz = classes.get(i);
                 int actual = System.identityHashCode(clazz);
                 int expected = 10001 + i;
+                if (args[0].equals("stable")) {
+                    // The test names are ASCII, so String.hashCode uses the same bytes as HotSpot.
+                    int hash = (loaderName(clazz) + "\t" + classKey(clazz)).hashCode() & 0x7fffffff;
+                    expected = hash == 0 ? 1 : hash;
+                }
                 if (actual != expected) {
                     throw new AssertionError(clazz + " in loader " + loaderName(clazz) + ": expected " + expected + ", got " + actual);
                 }
@@ -151,8 +165,13 @@ public class TestClassIdentityHashCodes {
 
     private static void run(String mode, Path file) throws Exception {
         List<String> command = new ArrayList<>(List.of("-Xshare:off", "-XX:+UnlockExperimentalVMOptions", "-XX:+EnableJVMCI",
-                        "-XX:-UseJVMCICompiler", "-XX:+JVMCIUseStableGeneratedClassIdentityHashCodes"));
-        if (mode.equals("read")) {
+                        "-XX:-UseJVMCICompiler"));
+        if (mode.startsWith("stable")) {
+            command.add("-XX:+JVMCIUseStableClassIdentityHashCodes");
+        } else {
+            command.add("-XX:+JVMCIUseStableGeneratedClassIdentityHashCodes");
+        }
+        if (mode.endsWith("read")) {
             command.add("-XX:JVMCIClassIdentityHashCodeFile=" + file);
         }
         command.addAll(List.of("-cp", System.getProperty("java.class.path"), TestClassIdentityHashCodes.class.getName(), mode, file.toString()));

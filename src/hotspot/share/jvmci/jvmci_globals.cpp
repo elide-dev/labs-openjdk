@@ -30,6 +30,7 @@
 #include "jvmci/jvmci.hpp"
 #include "jvmci/jvmci_globals.hpp"
 #include "logging/log.hpp"
+#include "oops/constantPool.hpp"
 #include "oops/instanceKlass.hpp"
 #include "oops/klass.inline.hpp"
 #include "oops/markWord.hpp"
@@ -112,7 +113,11 @@ static char* read_utf(FILE* file) {
 // hashes for eligible hidden classes, including lambda implementation classes,
 // and arrays with eligible hidden classes as their ultimate component type.
 // It defaults to false and does not require an input file. Supplying a file
-// does not implicitly enable it. Both options require EnableJVMCI and are
+// does not implicitly enable it.
+//
+// JVMCIUseStableClassIdentityHashCodes extends this to other class mirrors,
+// including primitives, and distinguishes lambda targets. It is off by
+// default. These options require EnableJVMCI and are
 // experimental unless JVMCI product mode is enabled.
 //
 // Hashes are installed during mirror creation, before publication. These
@@ -191,11 +196,12 @@ static char* read_utf(FILE* file) {
 //      The computed hash takes precedence over all file entries.
 //   2. Look up the exact (loader_name, class_name) pair.
 //   3. Try the interface key described above, including the rank for arrays.
-//   4. If no rule supplies a hash, leave normal identity-hash behavior unchanged.
+//   4. With JVMCIUseStableClassIdentityHashCodes, derive the missing hash from
+//      the loader and VM class name, or the ordered interface key for direct
+//      proxy subclasses. Otherwise leave normal behavior unchanged.
 //
-// Primitive mirrors only use exact file lookup. Unused entries do not cause
-// errors or force classes to load. The generated-class option does not handle
-// proxy classes; those can use the "@interfaces" entries.
+// Primitive mirrors use exact file lookup followed by the same optional
+// fallback. Unused entries do not cause errors or force classes to load.
 static bool initialize_class_identity_hash_codes() {
   if (JVMCIClassIdentityHashCodeFile == nullptr) {
     return true;
@@ -253,6 +259,14 @@ static intptr_t find_class_identity_hash_code(const char* loader_name, const cha
   return value == nullptr ? 0 : *value;
 }
 
+// Use the same loader and modified UTF-8 name as the layer file. Class identity
+// still distinguishes equally named classes, even if they receive the same hash.
+static intptr_t stable_mirror_hash(const char* loader_name, const char* class_name) {
+  JVMCIClassIdentityHashCodeKey key = { loader_name, class_name };
+  intptr_t hash_code = JVMCIClassIdentityHashCodeKey::hash(key) & markWord::hash_mask;
+  return hash_code == 0 ? 1 : hash_code;
+}
+
 static void append_interfaces(InstanceKlass* klass, stringStream* key) {
   key->print_raw("@interfaces:");
   Array<InstanceKlass*>* interfaces = klass->local_interfaces();
@@ -275,6 +289,9 @@ static void append_interfaces(InstanceKlass* klass, stringStream* key) {
 //   3. "@super:" and the superclass's internal name, if there is a superclass.
 //   4. "@interfaces:" and the list of direct superinterfaces in the file format
 //      documented above, including the prefix when the list is empty.
+//   5. Only in the extended mode for lambda classes, the symbolic references
+//      to external methods in constant pool order, each encoded as "@method:"
+//      followed by its owner name, a dot, the method name and its descriptor.
 // For an array whose ultimate component type is such a hidden class, use the
 // hidden class's key above followed by "@array:" and the array rank in decimal.
 //
@@ -287,7 +304,7 @@ static void append_interfaces(InstanceKlass* klass, stringStream* key) {
 // class identifier or a general guarantee that arbitrary generated classes
 // match across JVMs. Distinct classes may receive the same hash.
 static intptr_t stable_generated_class_identity_hash_code(Klass* klass) {
-  if (!JVMCIUseStableGeneratedClassIdentityHashCodes) {
+  if (!JVMCIUseStableGeneratedClassIdentityHashCodes && !JVMCIUseStableClassIdentityHashCodes) {
     return 0;
   }
   int dimension = 0;
@@ -325,16 +342,33 @@ static intptr_t stable_generated_class_identity_hash_code(Klass* klass) {
     key.print_raw(instance_klass->super()->name()->as_C_string());
   }
   append_interfaces(instance_klass, &key);
+  // Multiple lambdas of the same functional interface in one enclosing class
+  // otherwise share a hash. Read symbolic method references without resolving
+  // any classes. Keep the original generated-only mode's layer keys unchanged.
+  if (JVMCIUseStableClassIdentityHashCodes && strstr(class_name, "$$Lambda") != nullptr) {
+    ConstantPool* cp = instance_klass->constants();
+    for (int i = 1; i < cp->length(); i++) {
+      constantTag tag = cp->tag_at(i);
+      if (tag.is_method() || tag.is_interface_method()) {
+        Symbol* owner = cp->klass_name_at(cp->uncached_klass_ref_index_at(i));
+        if (owner != instance_klass->name()) {
+          key.print_raw("@method:");
+          key.print_raw(owner->as_C_string());
+          key.print_raw(".");
+          key.print_raw(cp->uncached_name_ref_at(i)->as_C_string());
+          key.print_raw(cp->uncached_signature_ref_at(i)->as_C_string());
+        }
+      }
+    }
+  }
   if (dimension != 0) {
     key.print("@array:%d", dimension);
   }
-  JVMCIClassIdentityHashCodeKey generated_key = { "@generated", key.as_string() };
-  intptr_t hash_code = JVMCIClassIdentityHashCodeKey::hash(generated_key) & markWord::hash_mask;
-  return hash_code == 0 ? 1 : hash_code;
+  return stable_mirror_hash("@generated", key.as_string());
 }
 
 static intptr_t class_identity_hash_code(Klass* klass) {
-  if (!JVMCIUseStableGeneratedClassIdentityHashCodes && class_identity_hash_codes == nullptr) {
+  if (!JVMCIUseStableClassIdentityHashCodes && !JVMCIUseStableGeneratedClassIdentityHashCodes && class_identity_hash_codes == nullptr) {
     return 0;
   }
   ResourceMark rm;
@@ -342,7 +376,7 @@ static intptr_t class_identity_hash_code(Klass* klass) {
   if (hash_code != 0) {
     return hash_code;
   }
-  if (class_identity_hash_codes == nullptr) {
+  if (!JVMCIUseStableClassIdentityHashCodes && class_identity_hash_codes == nullptr) {
     return 0;
   }
   const char* loader_name = klass->class_loader_data()->loader_name();
@@ -361,21 +395,32 @@ static intptr_t class_identity_hash_code(Klass* klass) {
   if (component_klass->is_instance_klass()) {
     InstanceKlass* instance_klass = InstanceKlass::cast(component_klass);
     bool is_proxy_subclass = instance_klass->super() != nullptr && instance_klass->super()->name()->equals("java/lang/reflect/Proxy");
-    if (instance_klass->local_interfaces()->length() != 0 || is_proxy_subclass) {
+    if (is_proxy_subclass || (class_identity_hash_codes != nullptr && instance_klass->local_interfaces()->length() != 0)) {
       stringStream interface_key;
       append_interfaces(instance_klass, &interface_key);
       if (dimension != 0) {
         interface_key.print("@array:%d", dimension);
       }
-      return find_class_identity_hash_code(loader_name, interface_key.as_string());
+      const char* proxy_name = interface_key.as_string();
+      hash_code = find_class_identity_hash_code(loader_name, proxy_name);
+      if (hash_code != 0) {
+        return hash_code;
+      }
+      if (is_proxy_subclass && JVMCIUseStableClassIdentityHashCodes) {
+        // Proxy numbering depends on generation order, including across module layers.
+        return stable_mirror_hash(loader_name, proxy_name);
+      }
     }
   }
-  return 0;
+  return JVMCIUseStableClassIdentityHashCodes ? stable_mirror_hash(loader_name, class_name) : 0;
 }
 
 void JVMCIGlobals::initialize_class_identity_hash_code(oop mirror, const char* primitive_name) {
   intptr_t requested_hash_code = primitive_name == nullptr ? class_identity_hash_code(java_lang_Class::as_Klass(mirror))
       : find_class_identity_hash_code(BOOTSTRAP_LOADER_NAME, primitive_name);
+  if (primitive_name != nullptr && requested_hash_code == 0 && JVMCIUseStableClassIdentityHashCodes) {
+    requested_hash_code = stable_mirror_hash(BOOTSTRAP_LOADER_NAME, primitive_name);
+  }
   if (requested_hash_code != 0) {
     intptr_t actual_hash_code = ObjectSynchronizer::FastHashCode(Thread::current(), mirror, &requested_hash_code);
     guarantee(actual_hash_code == requested_hash_code, "Class mirror identity hash code must be installed before publication");
@@ -480,6 +525,7 @@ bool JVMCIGlobals::check_jvmci_flags_are_consistent() {
   CHECK_NOT_SET(JVMCINativeLibraryErrorFile,                   EnableJVMCI)
   CHECK_NOT_SET(JVMCILibDumpJNIConfig,                         EnableJVMCI)
   CHECK_NOT_SET(JVMCIClassIdentityHashCodeFile,                EnableJVMCI)
+  CHECK_NOT_SET(JVMCIUseStableClassIdentityHashCodes,          EnableJVMCI)
   CHECK_NOT_SET(JVMCIUseStableGeneratedClassIdentityHashCodes, EnableJVMCI)
 
 #ifndef COMPILER2
@@ -546,6 +592,7 @@ bool JVMCIGlobals::enable_jvmci_product_mode(JVMFlagOrigin origin, bool use_graa
     "JVMCILibPath",
     "JVMCILibDumpJNIConfig",
     "JVMCIClassIdentityHashCodeFile",
+    "JVMCIUseStableClassIdentityHashCodes",
     "JVMCIUseStableGeneratedClassIdentityHashCodes",
     "UseJVMCINativeLibrary",
     "JVMCINativeLibraryThreadFraction",

@@ -1135,7 +1135,9 @@ void java_lang_Class::create_mirror(Klass* k, Handle class_loader,
 #if INCLUDE_JVMCI
     // A sampling agent may hash the mirror. Defer callbacks until its hash is
     // installed and the mirror is fully initialized and published.
-    JvmtiSampledObjectAllocEventCollector collector(JVMCIClassIdentityHashCodeFile != nullptr || JVMCIUseStableGeneratedClassIdentityHashCodes);
+    JvmtiSampledObjectAllocEventCollector collector(JVMCIClassIdentityHashCodeFile != nullptr ||
+                                                   JVMCIUseStableGeneratedClassIdentityHashCodes ||
+                                                   JVMCIUseStableClassIdentityHashCodes);
 #endif
     Handle mirror;
     Handle comp_mirror;
