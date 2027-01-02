@@ -112,6 +112,7 @@ private:
   int    _narrow_oop_shift;                       // compressed oop encoding shift
   bool   _compact_strings;                        // value of CompactStrings
   bool   _compact_headers;                        // value of UseCompactObjectHeaders
+  u1     _identity_hash_policy;                   // policy used to hash archived mirrors and strings
   uintx  _max_heap_size;                          // java max heap size during dumping
   CompressedOops::Mode _narrow_oop_mode;          // compressed oop encoding mode
   bool    _compressed_oops;                       // save the flag UseCompressedOops

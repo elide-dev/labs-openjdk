@@ -166,9 +166,8 @@ public class TestClassIdentityHashCodes {
     private static void run(String mode, Path file) throws Exception {
         List<String> command = new ArrayList<>(List.of("-Xshare:off", "-XX:+UnlockExperimentalVMOptions", "-XX:+EnableJVMCI",
                         "-XX:-UseJVMCICompiler"));
-        if (mode.startsWith("stable")) {
-            command.add("-XX:+JVMCIUseStableClassIdentityHashCodes");
-        } else {
+        if (!mode.startsWith("stable")) {
+            command.add("-XX:-JVMCIUseStableClassIdentityHashCodes");
             command.add("-XX:+JVMCIUseStableGeneratedClassIdentityHashCodes");
         }
         if (mode.endsWith("read")) {

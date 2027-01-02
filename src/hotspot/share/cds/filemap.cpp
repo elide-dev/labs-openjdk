@@ -191,6 +191,19 @@ void FileMapInfo::populate_header(size_t core_region_alignment) {
                     base_archive_name_offset);
 }
 
+// CDS retains identity hashes because archived hash tables depend on them.
+// Mark this policy version explicitly, including when both defaults are off.
+static u1 identity_hash_policy() {
+#if INCLUDE_JVMCI
+  return 0x80 | (JVMCIUseStableClassIdentityHashCodes ? 1 : 0)
+              | (JVMCIUseStableInternedStringHashes ? 2 : 0)
+              | (JVMCIUseStableGeneratedClassIdentityHashCodes ? 4 : 0)
+              | (JVMCIClassIdentityHashCodeFile != nullptr ? 8 : 0);
+#else
+  return 0;
+#endif
+}
+
 void FileMapHeader::populate(FileMapInfo *info, size_t core_region_alignment,
                              size_t header_size, size_t base_archive_name_size,
                              size_t base_archive_name_offset) {
@@ -217,6 +230,7 @@ void FileMapHeader::populate(FileMapInfo *info, size_t core_region_alignment,
   _obj_alignment = ObjectAlignmentInBytes;
   _compact_strings = CompactStrings;
   _compact_headers = UseCompactObjectHeaders;
+  _identity_hash_policy = identity_hash_policy();
 #if INCLUDE_CDS_JAVA_HEAP
   if (CDSConfig::is_dumping_heap()) {
     _narrow_oop_mode = ArchiveHeapWriter::narrow_oop_mode();
@@ -289,6 +303,7 @@ void FileMapHeader::print(outputStream* st) {
   st->print_cr("- obj_alignment:                  %d", _obj_alignment);
   st->print_cr("- narrow_oop_base:                " INTPTR_FORMAT, p2i(_narrow_oop_base));
   st->print_cr("- narrow_oop_shift                %d", _narrow_oop_shift);
+  st->print_cr("- identity_hash_policy:           %u", _identity_hash_policy);
   st->print_cr("- compact_strings:                %d", _compact_strings);
   st->print_cr("- compact_headers:                %d", _compact_headers);
   st->print_cr("- max_heap_size:                  %zu", _max_heap_size);
@@ -1939,6 +1954,13 @@ bool FileMapHeader::validate() {
                   file_type, _obj_alignment, ObjectAlignmentInBytes);
     return false;
   }
+#if INCLUDE_JVMCI
+  // An explicit file may supply different hashes on every run, even at the same path.
+  if (JVMCIClassIdentityHashCodeFile != nullptr || _identity_hash_policy != identity_hash_policy()) {
+    aot_log_info(aot)("Cannot use %s with a different identity hash policy or an explicit class identity hash file.", file_type);
+    return false;
+  }
+#endif
   if (_compact_strings != CompactStrings) {
     aot_log_info(aot)("The %s's CompactStrings setting (%s)"
                   " does not equal the current CompactStrings setting (%s).", file_type,

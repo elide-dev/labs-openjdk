@@ -27,8 +27,7 @@
  * @requires vm.jvmci
  * @requires vm.flagless
  * @modules java.base/java.lang:open
- * @run main/othervm -Xshare:off -XX:+UnlockExperimentalVMOptions -XX:+EnableJVMCI
- *                   -XX:+JVMCIUseStableInternedStringHashes TestInternedStringIdentityHashes
+ * @run main/othervm -Xshare:off TestInternedStringIdentityHashes
  */
 
 import java.lang.reflect.Field;

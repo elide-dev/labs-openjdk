@@ -116,13 +116,16 @@ static char* read_utf(FILE* file) {
 // does not implicitly enable it.
 //
 // JVMCIUseStableClassIdentityHashCodes extends this to other class mirrors,
-// including primitives, and distinguishes lambda targets. It is off by
-// default. These options require EnableJVMCI and are
-// experimental unless JVMCI product mode is enabled.
+// including primitives, and distinguishes lambda targets. It and
+// JVMCIUseStableInternedStringHashes are enabled by default in this fork.
+// They work independently of the active compiler. Turn off the full class
+// policy to select the older generated-only mode. The command-line flags
+// are experimental unless JVMCI product mode is enabled.
 //
 // Hashes are installed during mirror creation, before publication. These
 // options do not overwrite existing hashes or modify mirrors restored from a
-// CDS archive. Use -Xshare:off when all mirrors must use this creation path.
+// CDS archive. CDS checks the policies before restoring any archived heap.
+// A per-build identity file requires fresh mirrors, so use -Xshare:off.
 //
 // File format
 //
@@ -525,8 +528,9 @@ bool JVMCIGlobals::check_jvmci_flags_are_consistent() {
   CHECK_NOT_SET(JVMCINativeLibraryErrorFile,                   EnableJVMCI)
   CHECK_NOT_SET(JVMCILibDumpJNIConfig,                         EnableJVMCI)
   CHECK_NOT_SET(JVMCIClassIdentityHashCodeFile,                EnableJVMCI)
-  CHECK_NOT_SET(JVMCIUseStableClassIdentityHashCodes,          EnableJVMCI)
-  CHECK_NOT_SET(JVMCIUseStableInternedStringHashes,            EnableJVMCI)
+  // Mirror creation and interning run even when JVMCI compilation is disabled.
+  JVMCI_FLAG_CHECKED(JVMCIUseStableClassIdentityHashCodes)
+  JVMCI_FLAG_CHECKED(JVMCIUseStableInternedStringHashes)
   CHECK_NOT_SET(JVMCIUseStableGeneratedClassIdentityHashCodes, EnableJVMCI)
 
 #ifndef COMPILER2
