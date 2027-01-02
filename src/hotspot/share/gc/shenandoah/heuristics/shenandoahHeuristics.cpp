@@ -221,7 +221,7 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
   // the next refill window and leaves the evacuation reserve untouched.
   // Count occupied regions (including tails) against the turnover limit,
   // but use actual used bytes for the refill credit, as in svm_refill_pressure.
-  if (select_candidates && cand_idx != 0 && ShenandoahHeap::svm_is_adaptive() &&
+  if (cand_idx != 0 && ShenandoahHeap::svm_is_adaptive() &&
       ShenandoahActiveHeapTarget != 0 && FLAG_IS_DEFAULT(ShenandoahImmediateThreshold) &&
       heap->gc_cause() == GCCause::_shenandoah_adaptive_svm && heap->is_degenerated_gc_in_progress() &&
       !heap->has_forwarded_objects() && heap->svm_trace_workers() == 0) {
@@ -230,16 +230,19 @@ void ShenandoahHeuristics::choose_collection_set(ShenandoahCollectionSet* collec
     const size_t retained = occupied_bytes - immediate_garbage;
     const size_t footprint = (occupied_regions - immediate_regions) * region_size;
     const size_t available = (committed_free + immediate_regions) * region_size;
-    const size_t reserve = heap->soft_max_capacity() / 100 * ShenandoahEvacReserve;
+    // Use the same capacity as the non-generational free-set rebuild, even
+    // when the soft maximum is below the maximum heap capacity.
+    const size_t reserve = heap->max_capacity() / 100 * ShenandoahEvacReserve;
     const size_t refill = target - MIN2(retained, target);
     const size_t stranded = footprint - (occupied_bytes - total_garbage);
-    if (footprint <= target / 2 && stranded <= target / 8 &&
-        available >= refill && available - refill >= reserve + region_size) {
+    const bool defer = select_candidates && footprint <= target / 2 && stranded <= target / 4 &&
+                       available >= refill && available - refill >= reserve + region_size;
+    if (defer) {
       select_candidates = false;
     }
     log_info(gc, ergo)("Adaptive STW: immediate %zuK, committed free %zuK, retained %zuK, stranded %zuK, "
                        "refill %zuK, reserve %zuK, defer %s", immediate_garbage / K, committed_free * region_size / K,
-                       retained / K, stranded / K, refill / K, reserve / K, BOOL_TO_STR(!select_candidates));
+                       retained / K, stranded / K, refill / K, reserve / K, BOOL_TO_STR(defer));
   }
   // Only an automatic Truffle idle trace has a worker override. An abundance
   // of completely dead regions can hide sparse survivors at the end of a
