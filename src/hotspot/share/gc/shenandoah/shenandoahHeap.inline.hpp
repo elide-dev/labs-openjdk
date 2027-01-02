@@ -570,15 +570,40 @@ inline void ShenandoahHeap::marked_object_iterate(ShenandoahHeapRegion* region, 
     guarantee(dist <= SLOT_COUNT, "adjust slot count");
     HeapWord* slots[SLOT_COUNT];
 
+#ifdef SVM
+    const bool batch_marks = svm_is_adaptive() && is_degenerated_gc_in_progress();
+#endif // SVM
     int avail;
     do {
-      avail = 0;
-      for (int c = 0; (c < dist) && (cb < limit_bitmap); c++) {
-        Prefetch::read(cb, oopDesc::mark_offset_in_bytes());
-        slots[avail++] = cb;
-        cb += skip_bitmap_delta;
-        if (cb < limit_bitmap) {
-          cb = ctx->get_next_marked_addr(cb, limit_bitmap);
+#ifdef SVM
+      if (batch_marks) {
+        avail = cb < limit_bitmap ? ctx->svm_marked_batch(cb, limit_bitmap, slots, (int)dist) : 0;
+        if (ShenandoahVerify && cb < limit_bitmap) {
+          HeapWord* check = cb;
+          for (int c = 0; c < avail; c++) {
+            guarantee(check < limit_bitmap && ctx->get_next_marked_addr(check, limit_bitmap) == slots[c],
+                      "batched scan disagrees with the mark bitmap");
+            check = slots[c] + MinObjAlignment;
+          }
+          guarantee(avail == dist || check >= limit_bitmap || ctx->get_next_marked_addr(check, limit_bitmap) == limit_bitmap,
+                    "batched scan missed a mark");
+        }
+        for (int c = 0; c < avail; c++) {
+          Prefetch::read(slots[c], oopDesc::mark_offset_in_bytes());
+        }
+        // Only a full batch can have more marks. Resume on an object boundary.
+        cb = avail == dist ? slots[avail - 1] + MinObjAlignment : limit_bitmap;
+      } else
+#endif // SVM
+      {
+        avail = 0;
+        for (int c = 0; (c < dist) && (cb < limit_bitmap); c++) {
+          Prefetch::read(cb, oopDesc::mark_offset_in_bytes());
+          slots[avail++] = cb;
+          cb += skip_bitmap_delta;
+          if (cb < limit_bitmap) {
+            cb = ctx->get_next_marked_addr(cb, limit_bitmap);
+          }
         }
       }
 

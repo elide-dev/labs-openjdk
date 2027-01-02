@@ -456,6 +456,13 @@ const char* ShenandoahDegenGC::degen_event_message(ShenandoahDegenPoint point) c
     case _degenerated_unset:
       SHENANDOAH_RETURN_EVENT_MESSAGE(_generation->type(), "Pause Degenerated GC", " (<UNSET>)");
     case _degenerated_outside_cycle:
+#ifdef SVM
+      // Scheduled adaptive pauses reuse the STW implementation. Keep the
+      // recovery label for allocation failures, including outside a cycle.
+      if (ShenandoahHeap::heap()->gc_cause() == GCCause::_shenandoah_adaptive_svm) {
+        return "Pause Adaptive GC (adaptive-svm)";
+      }
+#endif // SVM
       SHENANDOAH_RETURN_EVENT_MESSAGE(_generation->type(), "Pause Degenerated GC", " (Outside of Cycle)");
     case _degenerated_roots:
       SHENANDOAH_RETURN_EVENT_MESSAGE(_generation->type(), "Pause Degenerated GC", " (Roots)");

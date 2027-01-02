@@ -80,6 +80,36 @@ HeapWord* ShenandoahMarkBitMap::get_prev_marked_addr(const HeapWord* limit,
   return (last_offset > addr_offset)? (HeapWord*) addr + 1: index_to_address(last_offset);
 }
 
+#ifdef SVM
+int ShenandoahMarkBitMap::svm_marked_batch(HeapWord* start, HeapWord* limit, HeapWord** slots, int capacity) const {
+  const idx_t first = address_to_index(start);
+  const idx_t end = address_to_index(limit);
+  verify_range(first, end);
+  assert(is_aligned(first, 2) && is_aligned(end, 2), "expected aligned object boundaries");
+  int count = 0;
+  bm_word_t mask = ~bm_word_t(0) << bit_in_word(first);
+  for (idx_t word = to_words_align_down(first); word < to_words_align_up(end); word++) {
+    const bm_word_t bits = map(word) & mask;
+    mask = ~bm_word_t(0);
+    // Each object owns a strong/weak bit pair. An upgraded object can have
+    // both bits set but must be visited only once, just like a weak-only mark.
+    bm_word_t marks = (bits | (bits >> 1)) & (~bm_word_t(0) / 3);
+    while (marks != 0) {
+      const idx_t bit = bit_index(word) + count_trailing_zeros(marks);
+      if (bit >= end) {
+        return count;
+      }
+      slots[count++] = index_to_address(bit);
+      if (count == capacity) {
+        return count;
+      }
+      marks &= marks - 1;
+    }
+  }
+  return count;
+}
+#endif // SVM
+
 HeapWord* ShenandoahMarkBitMap::get_next_marked_addr(const HeapWord* addr,
                                                      const HeapWord* limit) const {
 #ifdef ASSERT

@@ -65,8 +65,8 @@ ShenandoahMark::ShenandoahMark(ShenandoahGeneration* generation) :
 }
 
 #ifdef SVM
-// In the adaptive STW mark loop a newly marked primitive array has no work
-// beyond counting its live words. Handle it on the discovering worker before
+// In the adaptive STW mark loop a newly marked leaf has no work beyond
+// counting its live words. Handle it on the discovering worker before
 // publishing a task. Root scans do not yet have a worker liveness cache.
 class ShenandoahSVMMarkRefsClosure : public ShenandoahMarkRefsSuperClosure {
   ShenandoahMark* const _mark;
@@ -106,7 +106,11 @@ public:
   bool push(ShenandoahMarkTask task) {
     assert(task.is_not_chunked(), "only newly marked objects");
     oop obj = task.obj();
-    if (obj->is_typeArray()) {
+    Klass* const klass = obj->klass();
+    // Only plain instances can be classified by the ordinary field map.
+    // References, PODs and stack chunks need their specialized iterators.
+    if (klass->is_typeArray_klass() ||
+        (klass->kind() == Klass::InstanceKlassKind && InstanceKlass::cast(klass)->nonstatic_oop_map_count() == 0)) {
       // A weak-to-strong upgrade has already been counted by the first mark.
       if (task.count_liveness()) {
         _mark->count_liveness<NON_GEN>(_live_data, obj, _worker_id);

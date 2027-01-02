@@ -69,6 +69,12 @@ public:
   inline bool is_marked_or_old(oop obj) const;
   inline bool is_marked_strong_or_old(oop obj) const;
 
+#ifdef SVM
+  int svm_marked_batch(HeapWord* start, HeapWord* limit, HeapWord** slots, int capacity) const {
+    return _mark_bit_map.svm_marked_batch(start, limit, slots, capacity);
+  }
+#endif // SVM
+
   // Return address of the first marked address in the range [addr,limit), or limit if no marked object found
   inline HeapWord* get_next_marked_addr(const HeapWord* addr, const HeapWord* limit) const;
 

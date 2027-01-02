@@ -176,6 +176,11 @@ public:
 
   bool is_bitmap_clear_range(const HeapWord* start, const HeapWord* end) const;
 
+#ifdef SVM
+  // Fill one prefetch batch from a stable, completed marking bitmap.
+  int svm_marked_batch(HeapWord* start, HeapWord* limit, HeapWord** slots, int capacity) const;
+#endif // SVM
+
   // Return the first marked address in the range [addr, limit), or limit if none found.
   HeapWord* get_next_marked_addr(const HeapWord* addr,
                                  const HeapWord* limit) const;
